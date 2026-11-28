@@ -1,10 +1,10 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { defineExtension } from '@earendil-works/pi-durable'
 import { basename, join } from 'node:path'
 import type { RailOp, RailWarm } from './refs.ts'
 
-const OPS: RailOp[] = ['warm-on', 'warm-off', 'compact-off', 'dream']
+const OPS: RailOp[] = ['warm-on', 'warm-off', 'compact-off', 'dream', 'dream-sleep', 'disarm']
 
 type Project = {
   name: string
@@ -92,9 +92,20 @@ type WarmState = {
   last?: { at: number; error?: string }
 }
 
+type Chapters = { active: string; number: number }
+
+/** Its active chapter and whether Dream and fall asleep is armed; each undefined when it could not be read. */
+async function dreamState(url: string) {
+  const [chapters, next] = await Promise.all([
+    action<Chapters>(url, 'dream', 'chapters'),
+    doc<{ armed?: unknown }>(url, 'dream.next', 1).catch(() => undefined),
+  ])
+  return { chapters, armed: !!next?.armed }
+}
+
 /** Its open questions and its keep-warm state, each absent when it could not be read. */
 async function details(url: string) {
-  const [status, warm, pause, tokens] = await Promise.all([
+  const [status, warm, pause, tokens, dream] = await Promise.all([
     action<{ questions?: { count?: number; newestAt?: number }; busy?: number }>(
       url,
       'status',
@@ -103,6 +114,7 @@ async function details(url: string) {
     action<WarmState>(url, 'keep-warm', 'state'),
     action<{ paused?: boolean }>(url, 'pause', 'state'),
     contextTokens(url),
+    dreamState(url),
   ])
   const count = status?.questions?.count
   const waitingSince = status?.questions?.newestAt
@@ -126,6 +138,23 @@ async function details(url: string) {
     ...(pause?.paused ? { paused: true } : {}),
     ...(railWarm ? { warm: railWarm } : {}),
     ...(tokens === undefined ? {} : { tokens }),
+    ...(dream.armed ? { armed: true } : {}),
+    chapters: dream.chapters,
+  }
+}
+
+/**
+ * The chapter each project was in when the user last had it open, in `~/.ultimate/project-rail.json`: a project that
+ * fell asleep since shows a dot until it is opened.
+ */
+async function seenChapters(userHome: string): Promise<Record<string, string>> {
+  try {
+    return (
+      JSON.parse(await readFile(join(userHome, '.ultimate/project-rail.json'), 'utf8')).seen ?? {}
+    )
+  } catch {
+    // No file yet: every project counts as seen in the chapter it is in now.
+    return {}
   }
 }
 
@@ -184,6 +213,12 @@ export const actions = {
       case 'dream':
         await call(url, 'dream', 'start')
         break
+      case 'dream-sleep':
+        await call(url, 'dream', 'start', { sleep: true })
+        break
+      case 'disarm':
+        await call(url, 'dream', 'disarm')
+        break
     }
     return null
   },
@@ -217,10 +252,17 @@ export const actions = {
       remote: r.machine,
       ...(await details(r.url)),
     }))
-    return Promise.all([
+    const seen = await seenChapters(host.userHome)
+    const before = JSON.stringify(seen)
+    const tiles = await Promise.all([
       ...live.map(async (project, i) => {
         const url = project.running!.url
         const port = project.root ? registry[project.root]?.port : undefined
+        const key = project.root ?? project.name
+        const { chapters, ...rest } = await details(url)
+        const last = seen[key]
+        if (chapters && (project.current || last === undefined)) seen[key] = chapters.active
+        const fresh = chapters && seen[key] !== chapters.active
         return {
           name: project.name || basename(project.root ?? ''),
           folder: basename(project.root ?? project.name),
@@ -229,11 +271,21 @@ export const actions = {
           url,
           machine: here,
           ...(port ? { tailnetPort: port } : {}),
-          ...(await details(url)),
+          ...rest,
+          ...(fresh ? { fresh: { chapter: chapters.active, number: chapters.number } } : {}),
         }
       }),
-      ...remoteTiles,
+      ...remoteTiles.map(async (tile) => {
+        const { chapters: _, ...rest } = await tile
+        return rest
+      }),
     ])
+    if (JSON.stringify(seen) !== before)
+      await writeFile(
+        join(host.userHome, '.ultimate/project-rail.json'),
+        `${JSON.stringify({ seen }, null, 2)}\n`,
+      )
+    return tiles
   },
 }
 

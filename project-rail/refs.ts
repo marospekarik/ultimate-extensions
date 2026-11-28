@@ -39,16 +39,21 @@ export type RailProject = {
   warm?: RailWarm
   /** Tokens in its @ultimate's context (`conversations.context`); absent when they could not be read. */
   tokens?: number
+  /** The user pressed Dream and fall asleep there: it falls asleep by itself once the dream is done. */
+  armed?: boolean
+  /** It fell asleep into this chapter since the user last opened it (`dream.chapters`' active, number). */
+  fresh?: { chapter: string; number: number }
 }
 
 /** No arguments → every project with a running instance, current first. */
 export const ProjectsAction = actionRef<null, RailProject[]>('project-rail', 'projects')
 
 /**
- * The ⋯ menu's operations on a project's @ultimate: turn keep-warm on or off, compact then turn it off, or start a
- * dream as its Dream button does (`dream.start`, so that @ultimate starts the dream branch).
+ * The ⋯ menu's operations on a project's @ultimate: turn keep-warm on or off, compact then turn it off, start a
+ * dream as its Dream button does (`dream.start`, so that @ultimate starts the dream branch), start one that falls
+ * asleep by itself after it (`dream.start {sleep: true}`), or cancel that (`dream.disarm`).
  */
-export type RailOp = 'warm-on' | 'warm-off' | 'compact-off' | 'dream'
+export type RailOp = 'warm-on' | 'warm-off' | 'compact-off' | 'dream' | 'dream-sleep' | 'disarm'
 
 /** `{ url, op }`: run `op` on the project running at `url` on this machine. User-only. */
 export const ManageAction = actionRef<{ url: string; op: RailOp }, null>('project-rail', 'manage')

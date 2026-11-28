@@ -7,6 +7,7 @@ import {
   FoldVerticalIcon,
   HouseIcon,
   MoonIcon,
+  MoonStarIcon,
 } from '@lucide/solid'
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
 import {
@@ -118,7 +119,8 @@ function tokens(count: number) {
 }
 
 /**
- * The ⋯ menu of a project on this machine: keep-warm on or off, compact then off, and Dream. An item stays pending
+ * The ⋯ menu of a project on this machine: keep-warm on or off, compact then off, Dream, and Dream and fall asleep
+ * (or cancel it while armed). An item stays pending
  * until that project answered; the rail then reads again so the flame and size follow.
  */
 function ProjectMenu(props: { project: RailProject; refetch: () => unknown; class?: string }) {
@@ -157,6 +159,20 @@ function ProjectMenu(props: { project: RailProject; refetch: () => unknown; clas
           <MoonIcon aria-hidden="true" />
           Dream
         </DropdownMenuItem>
+        <Show
+          when={props.project.armed}
+          fallback={
+            <DropdownMenuItem class="text-[12.5px]" value="dream-sleep">
+              <MoonStarIcon aria-hidden="true" />
+              Dream and fall asleep
+            </DropdownMenuItem>
+          }
+        >
+          <DropdownMenuItem class="text-[12.5px]" value="disarm">
+            <MoonStarIcon aria-hidden="true" />
+            Stay in this chapter
+          </DropdownMenuItem>
+        </Show>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -280,6 +296,53 @@ function waitingHint(project: RailProject, now: number) {
   return `${project.waiting} waiting · newest ${age}`
 }
 
+/**
+ * The tile's top-left corner: a moon while Dream and fall asleep is armed, a dot once the project fell asleep into a
+ * chapter the user has not opened yet.
+ */
+function Sleep(props: { project: RailProject; class?: string }) {
+  return (
+    <Show
+      when={props.project.armed}
+      fallback={
+        <Show when={props.project.fresh}>
+          {(fresh) => (
+            <span
+              aria-label={`New chapter ${fresh().number} · ${fresh().chapter}`}
+              class={cn(
+                'absolute -top-0.5 -left-0.5 size-2 rounded-full bg-brand ring-2 ring-sidebar',
+                props.class,
+              )}
+              data-chapter-fresh={fresh().chapter}
+              title={`Fell asleep into chapter ${fresh().number} · ${fresh().chapter}`}
+            />
+          )}
+        </Show>
+      }
+    >
+      <span
+        aria-label="Falls asleep after the dream"
+        class={cn(
+          'absolute -top-1 -left-1 flex size-3.5 items-center justify-center rounded-full bg-sidebar',
+          props.class,
+        )}
+        data-dream-armed
+        title="Falls asleep after the dream"
+      >
+        <MoonIcon class="size-2.5 text-brand" fill="currentColor" />
+      </span>
+    </Show>
+  )
+}
+
+/** The hover line's prefix for the same state. */
+const sleepLine = (project: RailProject) =>
+  project.armed
+    ? 'falls asleep after the dream · '
+    : project.fresh
+      ? `new chapter ${project.fresh.number} · `
+      : ''
+
 function Badge(props: { count?: number; class?: string; stale?: boolean; hint?: string }) {
   return (
     <Show when={props.count}>
@@ -350,6 +413,7 @@ function Row(props: {
               hint={waitingHint(project(), props.now)}
               stale={stale(project(), props.now)}
             />
+            <Sleep project={project()} />
             <Show when={project().busy || project().paused}>
               <span class="absolute -bottom-0.5 -left-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar">
                 <Spinner busy={project().busy} paused={project().paused} />
@@ -398,6 +462,7 @@ function Row(props: {
                 : 'text-muted-foreground',
             )}
           >
+            {sleepLine(project())}
             {project().paused
               ? 'paused · '
               : project().busy
@@ -537,6 +602,7 @@ function PhoneProjects() {
                           <span class="relative text-neutral-900 dark:text-neutral-50">
                             {project().abbr}
                           </span>
+                          <Sleep project={project()} />
                         </span>
                         <span class="min-w-0 flex-1 truncate">{project().name}</span>
                         <Show when={project().tokens !== undefined}>
