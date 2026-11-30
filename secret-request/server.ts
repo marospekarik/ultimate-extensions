@@ -242,6 +242,7 @@ export default function secretRequest(host: Host) {
       '`path` rule: absolute, `~/…` or relative to the working directory, inside the home folder, and a file, not a folder (example: `~/my-app/.env`). ' +
       'Returns at once; the result (path, names, counts, never values) arrives as an input when the user saves or cancels: do not poll or wait. ' +
       'The request lives in the `secret-request.requests` document of root conversation 1 (not the calling conversation). `cancel_secret_request` closes your own pending one. ' +
+      'When the user pastes an API key, password or token into the chat, offer this masked form for it instead and remind them to rotate the pasted value. ' +
       'Batch every key you know you need into one call. Read docs or `.env.example` for the names, never an existing secret-bearing file. ' +
       'Afterwards load the file where a command needs it (`set -a; . <path>; set +a; <command>`) and never print, cat or grep it. ' +
       "For keys Ultimate itself reads (an MCP server's `${NAME}`, an extension's declared secret) send the user to the Secrets panel (⌘K → Secrets) instead. " +
