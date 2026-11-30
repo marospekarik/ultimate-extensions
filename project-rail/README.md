@@ -10,7 +10,7 @@ Tiles sort by pending: within a machine, the projects with the most open questio
 
 The top tile is home. Every project's page shows the same order: this machine's projects first, then remotes; only the highlight moves. Projects on this machine are grouped under its hostname. On the tailnet origin tiles link to the other project's tailnet port (from `~/.ultimate/tailscale.json`), on loopback to its local URL. Projects on other machines come from `remotes` in `~/.ultimate/settings.json` (`{ "remotes": { "<machine>": { "<project>": "<url>" } } }`), grouped under that machine and marked ↗; they open in a new tab, so this tab keeps the rail. Ultimate refuses to be framed by another site (its `admit` check answers 403 to an iframe load, and `frame-ancestors` allows only loopback parents), so a remote project cannot open inside this window. To get the rail on the remote host too, copy this folder to its `~/.ultimate/extensions/` and list this machine's projects under its `remotes` by their tailnet URLs.
 
-On a phone the rail is hidden and a title-bar button opens the same list in a popover, with the same machine headings, badges, spinners and flames.
+On a phone the rail stays as the same 44px strip of tiles beside the page (no widening on hover), with badges, spinners and flames.
 
 Other extensions can pin a block at the bottom of the bar by providing the `BarFooter` point from `ui.solid.tsx` (input `{ where: 'rail' | 'phone' }`); `subscriptions` provides its Plans block there. In the rail a block should show a compact look while collapsed and its full rows under `group-hover/rail`.
 
