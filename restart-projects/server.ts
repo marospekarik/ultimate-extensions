@@ -5,7 +5,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { defineExtension, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
+import { defineEntry, defineExtension, defineTask, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
+import type { ConversationId } from '@earendil-works/pi-durable'
 
 const run = promisify(execFile)
 
@@ -25,6 +26,9 @@ type Row = {
   reason?: string
   error?: string
 }
+
+export const RESULT_KIND = 'restart-projects.result'
+const ResultEntry = defineEntry<{ rows: Row[] }>(RESULT_KIND)
 
 const IN_PLACE_DEADLINE = 90_000
 const FALLBACK_DEADLINE = 120_000
@@ -76,6 +80,11 @@ async function runsThisClone(pid: number, root: string): Promise<boolean> {
 
 const systemctl = (...args: string[]) => run('systemctl', ['--user', ...args])
 
+async function loadedUnits(): Promise<string[]> {
+  const { stdout } = await systemctl('list-units', 'ultimate@*', '--no-legend', '--plain', '--all')
+  return stdout.split('\n').map((line) => line.trim().split(/\s+/)[0]).filter((name) => name?.startsWith('ultimate@') && name.endsWith('.service'))
+}
+
 /** Why the in-place swap cannot pick up what changed since the unit started; undefined when it can. */
 async function forcedReason(unit: string, root: string): Promise<string | undefined> {
   const { stdout } = await systemctl('show', '--timestamp=unix', '-p', 'ActiveEnterTimestamp', '-p', 'NeedDaemonReload', '-p', 'FragmentPath', unit)
@@ -121,6 +130,7 @@ async function restartOne(host: Host, project: Project, own: string, pace: Pace,
     }
     row.status = 'fallback'
     row.reason = reason
+    if (!(await loadedUnits()).includes(row.unit)) throw new Error(`${row.unit} is not a loaded ultimate unit`)
     await systemctl('restart', row.unit)
     const until = AbortSignal.any([outer, AbortSignal.timeout(FALLBACK_DEADLINE)])
     for (;;) {
@@ -139,38 +149,50 @@ async function restartOne(host: Host, project: Project, own: string, pace: Pace,
   }
 }
 
+const line = (row: Row) =>
+  `${row.name}: ${row.status}${row.reason ? ` (${row.reason})` : ''}${row.error ? ` - ${row.error}` : ''}${row.after !== null ? `, generation ${row.before} -> ${row.after}` : ''}`
+
 let installed: { task: any } | undefined
-let inFlight: Promise<{ rows: Row[] }> | undefined
 
 export default async function restartProjects(host: Host) {
-  const { defineEffect } = await import(join(host.ultimateRoot, 'lib/effect.ts'))
   const { pace } = (await import(join(host.ultimateRoot, 'lib/timers.shared.ts'))) as { pace: Pace }
 
-  const task = defineEffect('restart-projects.restart', async (_input: unknown, { signal }: { signal: AbortSignal }) => {
-    const own = host.system().process.url
-    const rows: Row[] = []
-    for (const project of await host.projects()) {
-      const row = await restartOne(host, project, own, pace, signal)
-      if (row) rows.push(row)
-    }
-    return rows
+  const task = defineTask<{ run: string }, { phase: 'restart' } | { phase: 'report'; rows: Row[] }, null>({
+    name: 'restart-projects.restart',
+    version: 2,
+    initial: () => ({ phase: 'restart' }),
+    phases: {
+      restart: async (_task, runtime, ctx) => {
+        const own = host.system().process.url
+        const projects = await host.projects()
+        const rows = (await Promise.all(projects.map((project) => restartOne(host, project, own, pace, runtime.signal)))).filter((row): row is Row => row !== undefined)
+        await runtime.commit(() => ({ status: 'running', checkpoint: { phase: 'report', rows } }), ctx)
+      },
+      report: async (task, runtime, ctx) => {
+        const rows = (task.state.checkpoint as { rows: Row[] }).rows
+        const root = await runtime.conversation(ROOT_CONVERSATION_ID as ConversationId, ctx)
+        const failed = rows.filter((row) => row.status === 'failed').length
+        const text = `[restart-projects ${rows.length} projects, ${failed} failed]\n${rows.map(line).join('\n')}`
+        if (root)
+          await root.submit(
+            { type: 'input', content: text, entry: { kind: ResultEntry.kind, data: { rows } }, whenBusy: 'steer', onAbort: 'keep', requestId: `restart-projects:${task.input.run}` },
+            ctx,
+          )
+        await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: null } }), ctx)
+      },
+    },
+    abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx),
   })
   installed = { task }
   return defineExtension({ name: 'restart-projects', tasks: [task] })
 }
 
 export const actions = {
-  restart(_args: unknown, { host }: { host: Host }) {
-    inFlight ??= (async () => {
-      const { effectResult } = await import(join(host.ultimateRoot, 'lib/effect.ts'))
-      const posting = await host.harness().commit(
-        (tx: any) => tx.createTask(installed!.task, { run: randomUUID() }, { conversationId: ROOT_CONVERSATION_ID, ownership: { kind: 'conversation' } }),
-        BACKGROUND_CONTEXT,
-      )
-      return { rows: (await effectResult(host.harness(), posting, BACKGROUND_CONTEXT)) as Row[] }
-    })().finally(() => {
-      inFlight = undefined
-    })
-    return inFlight
+  async restart(_args: unknown, { host }: { host: Host }) {
+    await host.harness().commit(
+      (tx: any) => tx.createTask(installed!.task, { run: randomUUID() }, { conversationId: ROOT_CONVERSATION_ID, ownership: { kind: 'conversation' } }),
+      BACKGROUND_CONTEXT,
+    )
+    return { started: true }
   },
 }
