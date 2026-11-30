@@ -24,6 +24,7 @@ import {
   notify,
   useAction,
   useNow,
+  useRegionOpen,
   useViewport,
 } from '@/sdk/solid'
 import { Footer } from './footer.solid.tsx'
@@ -127,19 +128,20 @@ function sortedByPending(projects: RailProject[]) {
   )
 }
 
-function SortToggle() {
+function SortToggle(props: { class?: string }) {
   return (
     <button
+      aria-label={sortOn() ? 'Auto-sort on' : 'Auto-sort off'}
       aria-pressed={sortOn()}
-      class="flex w-full shrink-0 items-center gap-2.5 rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      class={cn(
+        'size-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
+        props.class,
+      )}
       onClick={toggleSort}
-      title="Sort projects by waiting questions, then warm"
+      title={sortOn() ? 'Auto-sort on: waiting, then warm projects first' : 'Auto-sort off'}
       type="button"
     >
-      <span class="flex size-8 shrink-0 items-center justify-center">
-        <ArrowDownUpIcon class={cn('size-4', !sortOn() && 'opacity-40')} />
-      </span>
-      <span class="text-[12px] whitespace-nowrap">Auto-sort {sortOn() ? 'on' : 'off'}</span>
+      <ArrowDownUpIcon class={cn('size-4', !sortOn() && 'opacity-40')} />
     </button>
   )
 }
@@ -666,32 +668,43 @@ function Machine(props: { name: string; first: boolean }) {
 function Rail() {
   const { projects, refetch } = useProjects()
   const viewport = useViewport()
+  const sidebar = useRegionOpen('sidebar')
   const now = useNow(60_000)
   const leaving = useLeaving()
   const order = useOrder(projects)
   const groups = order.groups
   const hueOf = createMemo(() => hues(projects().map((project) => project.folder)))
   return (
-    <Show when={projects().length >= 2}>
-      <nav aria-label="Projects" class="relative w-11 shrink-0">
+    <Show when={projects().length >= 2 && (viewport() !== 'phone' || sidebar())}>
+      <nav
+        aria-label="Projects"
+        class={cn('relative shrink-0', viewport() === 'phone' ? 'w-0' : 'w-11')}
+      >
         <div
           class={cn(
-            'group/rail absolute inset-y-0 left-0 z-40 flex w-11 flex-col gap-1 overflow-x-hidden overflow-y-auto border-r border-border/70 bg-sidebar px-1.5 py-2',
-            viewport() !== 'phone' &&
-              'transition-[width,box-shadow] duration-150 ease-out hover:w-64 hover:shadow-xl hover:delay-200 has-[:focus-visible]:w-64 has-[:focus-visible]:shadow-xl has-data-open:w-64 has-data-open:shadow-xl',
+            'group/rail flex w-11 flex-col gap-1 overflow-x-hidden overflow-y-auto border-r border-border/70 bg-sidebar px-1.5 py-2',
+            viewport() === 'phone'
+              ? 'fixed inset-y-0 left-[min(85%,26rem)] z-50 pt-[calc(env(safe-area-inset-top)+0.5rem)]'
+              : 'absolute inset-y-0 left-0 z-40 transition-[width,box-shadow] duration-150 ease-out hover:w-64 hover:shadow-xl hover:delay-200 has-[:focus-visible]:w-64 has-[:focus-visible]:shadow-xl has-data-open:w-64 has-data-open:shadow-xl',
           )}
           {...order.handlers}
         >
-          <a
-            aria-label="Home"
-            class="flex w-full shrink-0 items-center gap-2.5 rounded-md text-muted-foreground transition-colors outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            href="/"
-          >
-            <span class="flex size-8 shrink-0 items-center justify-center">
-              <HouseIcon class="size-4" />
-            </span>
-            <span class="text-[12px] whitespace-nowrap">Home</span>
-          </a>
+          <div class="flex w-full shrink-0 items-center gap-1">
+            <a
+              aria-label="Home"
+              class="flex min-w-0 flex-1 shrink-0 items-center gap-2.5 rounded-md text-muted-foreground transition-colors outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              href="/"
+            >
+              <span class="flex size-8 shrink-0 items-center justify-center">
+                <HouseIcon class="size-4" />
+              </span>
+              <span class="text-[12px] whitespace-nowrap">Home</span>
+            </a>
+            <SortToggle class="hidden group-hover/rail:grid group-has-data-open/rail:grid group-has-[:focus-visible]/rail:grid" />
+          </div>
+          <Show when={viewport() === 'phone'}>
+            <SortToggle class="grid" />
+          </Show>
           <For each={groups()} keyed={(group) => group[0]}>
             {(group, i) => (
               <div class="contents">
@@ -715,7 +728,6 @@ function Rail() {
             <Show when={viewport() !== 'phone'}>
               <Footer where="rail" />
             </Show>
-            <SortToggle />
           </div>
         </div>
       </nav>
