@@ -275,17 +275,15 @@ function tokens(count: number) {
  */
 function ProjectMenu(props: { project: RailProject; refetch: () => unknown; class?: string }) {
   const run = (op: string) =>
-    op === 'sort'
-      ? toggleSort()
-      : api
-          .action(ManageAction, { url: props.project.url, op: op as RailOp })
-          .then(() => props.refetch())
-          .catch((error: unknown) =>
-            notify({
-              level: 'error',
-              message: `${props.project.name}: ${errorMessage(error)}`,
-            }),
-          )
+    api
+      .action(ManageAction, { url: props.project.url, op: op as RailOp })
+      .then(() => props.refetch())
+      .catch((error: unknown) =>
+        notify({
+          level: 'error',
+          message: `${props.project.name}: ${errorMessage(error)}`,
+        }),
+      )
   return (
     <DropdownMenu modal={false} onAction={run}>
       <DropdownMenuTrigger
@@ -328,10 +326,6 @@ function ProjectMenu(props: { project: RailProject; refetch: () => unknown; clas
             Stay in this chapter
           </DropdownMenuItem>
         </Show>
-        <DropdownMenuItem class="text-[12.5px]" value="sort">
-          <CheckIcon aria-hidden="true" class={sortOn() ? '' : 'opacity-0'} />
-          Sort by pending
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
