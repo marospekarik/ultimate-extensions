@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import {
   ArrowUpRightIcon,
-  CheckIcon,
+  ArrowDownUpIcon,
   Ellipsis,
   FlameIcon,
   FoldersIcon,
@@ -756,6 +756,7 @@ function Rail() {
           </For>
           <div class="mt-auto flex shrink-0 flex-col">
             <Footer where="rail" />
+            <SortToggle />
           </div>
         </div>
       </nav>
