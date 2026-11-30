@@ -22,6 +22,7 @@ import {
   defineWebExtension,
   errorMessage,
   notify,
+  ROOT,
   useAction,
   useNow,
   useRegionOpen,
@@ -270,6 +271,7 @@ function useMarkSeen() {
 
 function useProjects() {
   const { data, refetch } = useAction(ProjectsAction, null, {
+    conversation: ROOT,
     every: 15_000,
     onError: () => {},
   })
