@@ -25,10 +25,12 @@ import {
   useAction,
   useNow,
   useRegionOpen,
+  useSurface,
+  useUiState,
   useViewport,
 } from '@/sdk/solid'
 import { Footer } from './footer.solid.tsx'
-import { ManageAction, ProjectsAction } from './refs.ts'
+import { ManageAction, ProjectsAction, SeenAction } from './refs.ts'
 import type { RailOp, RailProject, RailWarm } from './refs.ts'
 
 /**
@@ -74,9 +76,10 @@ const TTL = 60 * 60_000
 function href(project: RailProject) {
   if (project.remote) return project.url
   if (project.current) return '/'
+  const query = project.unseen === undefined ? '' : `?inbox=${project.unseen}`
   if (!local.test(location.hostname) && project.tailnetPort)
-    return `https://${location.hostname}:${project.tailnetPort}/`
-  return project.url
+    return `https://${location.hostname}:${project.tailnetPort}/${query}`
+  return `${project.url}${query}`
 }
 
 /** How long a repeat tap on the tile being opened is ignored; after that it navigates again (a stopped load). */
@@ -251,6 +254,18 @@ function useOrder(projects: () => RailProject[]) {
       },
     },
   }
+}
+
+/** The question open in this project's Inbox counts as seen, so the rail stops sending the user to it. */
+function useMarkSeen() {
+  const surface = useSurface()
+  const [selected] = useUiState<{ key?: string } | null>('ext.inbox.selected', null)
+  createEffect(
+    () => (surface() === 'inbox' ? /^message:(\d+)$/.exec(selected()?.key ?? '')?.[1] : undefined),
+    (id) => {
+      if (id) api.action(SeenAction, { message: Number(id) }).catch(() => {})
+    },
+  )
 }
 
 function useProjects() {
@@ -661,6 +676,7 @@ function Machine(props: { name: string; first: boolean }) {
  */
 function Rail() {
   const { projects, refetch } = useProjects()
+  useMarkSeen()
   const viewport = useViewport()
   const sidebar = useRegionOpen('sidebar')
   const now = useNow(60_000)

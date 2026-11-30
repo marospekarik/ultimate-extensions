@@ -85,6 +85,21 @@ async function contextTokens(url: string) {
   }
 }
 
+type Board = { messages: { id: number; to: unknown; reply: boolean; state: string }[] }
+
+/** Ids of the questions open on the user in that project, oldest first; undefined when its log cannot be read. */
+async function openQuestionIds(url: string) {
+  try {
+    const board = await doc<Board>(url, 'board', 1)
+    return board?.messages
+      .filter((m) => m.to === 'user' && m.reply && (m.state === 'sent' || m.state === 'delivered'))
+      .map((m) => m.id)
+  } catch {
+    // An instance whose log cannot be read gets a plain switch.
+    return undefined
+  }
+}
+
 type WarmState = {
   on: boolean
   lastRequest?: number
@@ -116,6 +131,7 @@ async function details(url: string) {
     contextTokens(url),
     dreamState(url),
   ])
+  const open = status?.questions?.count ? await openQuestionIds(url) : []
   const count = status?.questions?.count
   const waitingSince = status?.questions?.newestAt
   const busy = status?.busy
@@ -140,6 +156,7 @@ async function details(url: string) {
     ...(tokens === undefined ? {} : { tokens }),
     ...(dream.armed ? { armed: true } : {}),
     chapters: dream.chapters,
+    open,
   }
 }
 
@@ -148,12 +165,16 @@ async function details(url: string) {
  * fell asleep since shows a dot until it is opened.
  */
 async function seenChapters(userHome: string): Promise<Record<string, string>> {
+  return (await readRailFile(userHome)).seen ?? {}
+}
+
+type RailFile = { seen?: Record<string, string>; inbox?: Record<string, number[]> }
+
+async function readRailFile(userHome: string): Promise<RailFile> {
   try {
-    return (
-      JSON.parse(await readFile(join(userHome, '.ultimate/project-rail.json'), 'utf8')).seen ?? {}
-    )
+    return JSON.parse(await readFile(join(userHome, '.ultimate/project-rail.json'), 'utf8'))
   } catch {
-    // No file yet: every project counts as seen in the chapter it is in now.
+    // No file yet: nothing is remembered.
     return {}
   }
 }
@@ -223,6 +244,25 @@ export const actions = {
     return null
   },
 
+  /** `{ message }`: the user opened that question in this project's Inbox; the rail stops redirecting to it. */
+  async seen(args: unknown, { host }: { host: Host }) {
+    const { message } = (args ?? {}) as { message?: unknown }
+    if (typeof message !== 'number' || !Number.isSafeInteger(message))
+      throw new Error('Expected { message: number }')
+    const current = (await host.projects()).find((project) => project.current)
+    if (!current) return null
+    const key = current.root ?? current.name
+    const file = await readRailFile(host.userHome)
+    const inbox = file.inbox ?? {}
+    if (inbox[key]?.includes(message)) return null
+    inbox[key] = [...(inbox[key] ?? []), message]
+    await writeFile(
+      join(host.userHome, '.ultimate/project-rail.json'),
+      `${JSON.stringify({ ...file, inbox }, null, 2)}\n`,
+    )
+    return null
+  },
+
   async projects(_args: unknown, { host }: { host: Host }) {
     const [all, registry, remote] = await Promise.all([
       host.projects(),
@@ -252,15 +292,20 @@ export const actions = {
       remote: r.machine,
       ...(await details(r.url)),
     }))
-    const seen = await seenChapters(host.userHome)
-    const before = JSON.stringify(seen)
+    const file = await readRailFile(host.userHome)
+    const seen = file.seen ?? {}
+    const inbox = file.inbox ?? {}
+    const before = JSON.stringify({ seen, inbox })
     const tiles = await Promise.all([
       ...live.map(async (project, i) => {
         const url = project.running!.url
         const port = project.root ? registry[project.root]?.port : undefined
         const key = project.root ?? project.name
-        const { chapters, ...rest } = await details(url)
+        const { chapters, open, ...rest } = await details(url)
         const last = seen[key]
+        const known = new Set(inbox[key] ?? [])
+        if (open) inbox[key] = [...known].filter((id) => open.includes(id))
+        const unseen = project.current ? undefined : open?.find((id) => !known.has(id))
         if (chapters && (project.current || last === undefined)) seen[key] = chapters.active
         const fresh = chapters && seen[key] !== chapters.active
         return {
@@ -272,24 +317,25 @@ export const actions = {
           machine: here,
           ...(port ? { tailnetPort: port } : {}),
           ...rest,
+          ...(unseen === undefined ? {} : { unseen }),
           ...(fresh ? { fresh: { chapter: chapters.active, number: chapters.number } } : {}),
         }
       }),
       ...remoteTiles.map(async (tile) => {
-        const { chapters: _, ...rest } = await tile
+        const { chapters: _, open: __, ...rest } = await tile
         return rest
       }),
     ])
-    if (JSON.stringify(seen) !== before)
+    if (JSON.stringify({ seen, inbox }) !== before)
       await writeFile(
         join(host.userHome, '.ultimate/project-rail.json'),
-        `${JSON.stringify({ seen }, null, 2)}\n`,
+        `${JSON.stringify({ seen, inbox }, null, 2)}\n`,
       )
     return tiles
   },
 }
 
-export const userActions = ['manage']
+export const userActions = ['manage', 'seen']
 
 export default function projectRail() {
   return defineExtension({ name: 'project-rail' })

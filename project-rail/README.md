@@ -14,4 +14,6 @@ On a phone the rail shows only while the left panel is open, as the same 44px st
 
 Other extensions can pin a block at the bottom of the bar by providing the `BarFooter` point from `ui.solid.tsx` (input `{ where: 'rail' | 'phone' }`); `subscriptions` provides its Plans block there. In the rail a block should show a compact look while collapsed and its full rows under `group-hover/rail`.
 
+A tile whose project has an open question you never had open in its Inbox links to `?inbox=<message id>` (the oldest such question), so a tap lands on it in the Inbox. Opening a question in a project's Inbox records it as seen in `~/.ultimate/project-rail.json` (`inbox`: project → message ids); from then on its tile switches normally. Questions already open when this was added count as unseen once.
+
 Personal extension: lives in `~/.ultimate/extensions/project-rail/`, shows in every project. Turn it off with `{ "extensions": { "disable": ["project-rail"] } }`.

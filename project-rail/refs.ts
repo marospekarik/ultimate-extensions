@@ -39,6 +39,8 @@ export type RailProject = {
   warm?: RailWarm
   /** Tokens in its @ultimate's context (`conversations.context`); absent when they could not be read. */
   tokens?: number
+  /** Id of the oldest open question the user never opened in that project's Inbox; a tap on its tile opens it. */
+  unseen?: number
   /** The user pressed Dream and fall asleep there: it falls asleep by itself once the dream is done. */
   armed?: boolean
   /** It fell asleep into this chapter since the user last opened it (`dream.chapters`' active, number). */
@@ -57,3 +59,6 @@ export type RailOp = 'warm-on' | 'warm-off' | 'compact-off' | 'dream' | 'dream-s
 
 /** `{ url, op }`: run `op` on the project running at `url` on this machine. User-only. */
 export const ManageAction = actionRef<{ url: string; op: RailOp }, null>('project-rail', 'manage')
+
+/** `{ message }`: the user has the question `message` open in this project's Inbox. User-only. */
+export const SeenAction = actionRef<{ message: number }, null>('project-rail', 'seen')
