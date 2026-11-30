@@ -157,9 +157,9 @@ let installed: { task: any } | undefined
 export default async function restartProjects(host: Host) {
   const { pace } = (await import(join(host.ultimateRoot, 'lib/timers.shared.ts'))) as { pace: Pace }
 
-  const task = defineTask<{ run: string }, { phase: 'restart' } | { phase: 'report'; rows: Row[] }, null>({
+  const task = defineTask<{ run: string; conversation: number }, { phase: 'restart' } | { phase: 'report'; rows: Row[] }, null>({
     name: 'restart-projects.restart',
-    version: 2,
+    version: 3,
     initial: () => ({ phase: 'restart' }),
     phases: {
       restart: async (_task, runtime, ctx) => {
@@ -170,7 +170,7 @@ export default async function restartProjects(host: Host) {
       },
       report: async (task, runtime, ctx) => {
         const rows = (task.state.checkpoint as { rows: Row[] }).rows
-        const root = await runtime.conversation(ROOT_CONVERSATION_ID as ConversationId, ctx)
+        const root = await runtime.conversation(task.input.conversation as ConversationId, ctx)
         const failed = rows.filter((row) => row.status === 'failed').length
         const text = `[restart-projects ${rows.length} projects, ${failed} failed]\n${rows.map(line).join('\n')}`
         if (root)
@@ -188,9 +188,10 @@ export default async function restartProjects(host: Host) {
 }
 
 export const actions = {
-  async restart(_args: unknown, { host }: { host: Host }) {
+  async restart(_args: unknown, { host, conversationId }: { host: Host; conversationId?: number }) {
+    if (conversationId === undefined) throw new Error('restart needs the conversation that gets the report')
     await host.harness().commit(
-      (tx: any) => tx.createTask(installed!.task, { run: randomUUID() }, { conversationId: ROOT_CONVERSATION_ID, ownership: { kind: 'conversation' } }),
+      (tx: any) => tx.createTask(installed!.task, { run: randomUUID(), conversation: conversationId }, { conversationId: ROOT_CONVERSATION_ID, ownership: { kind: 'conversation' } }),
       BACKGROUND_CONTEXT,
     )
     return { started: true }
