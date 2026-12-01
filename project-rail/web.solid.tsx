@@ -6,6 +6,8 @@ import {
   FlameIcon,
   FoldVerticalIcon,
   HouseIcon,
+  LayoutListIcon,
+  XIcon,
   MoonIcon,
   MoonStarIcon,
 } from '@lucide/solid'
@@ -21,6 +23,7 @@ import {
   cn,
   defineWebExtension,
   errorMessage,
+  holdEscape,
   notify,
   ROOT,
   useAction,
@@ -75,10 +78,10 @@ const rel = (project: RailProject) => (project.remote ? 'noopener noreferrer' : 
 const TTL = 60 * 60_000
 
 /** Where a tile leads: the tailnet port when this page was opened over the tailnet, else the loopback URL. */
-function href(project: RailProject) {
+function href(project: RailProject, inbox = true) {
   if (project.remote) return project.url
   if (project.current) return '/'
-  const query = project.unseen === undefined ? '' : `?inbox=${project.unseen}`
+  const query = inbox && project.unseen !== undefined ? `?inbox=${project.unseen}` : ''
   if (!local.test(location.hostname) && project.tailnetPort)
     return `https://${location.hostname}:${project.tailnetPort}/${query}`
   return `${project.url}${query}`
@@ -577,11 +580,11 @@ function Row(props: {
           (project().remote ? `Opens in a new tab (on ${project().remote})` : undefined)
         }
       >
-        <span class={cn('flex shrink-0 flex-col items-center', compact() ? 'w-7' : 'w-8')}>
+        <span class={cn('flex shrink-0 flex-col items-center', compact() ? 'w-7' : 'w-10')}>
           <span
             class={cn(
               'relative flex shrink-0 items-center justify-center font-mono text-[12px]',
-              compact() ? 'size-7' : 'size-8',
+              compact() ? 'size-7' : 'size-10',
             )}
           >
             <Tint
@@ -592,7 +595,12 @@ function Row(props: {
               current={project().current}
               project={project()}
             />
-            <span class="relative font-semibold text-neutral-900 dark:text-neutral-50">
+            <span
+              class={cn(
+                'relative font-semibold text-neutral-900 dark:text-neutral-50',
+                !compact() && 'text-[14px]',
+              )}
+            >
               {project().abbr}
             </span>
             <Badge
@@ -691,6 +699,176 @@ function Heading(props: { name: string; first: boolean }) {
   )
 }
 
+const [switcher, setSwitcher] = createSignal(false)
+
+/** "2 questions", "working · 3 agents", then the keep-warm line: the rail's own words for one project. */
+function statusLine(project: RailProject, now: number) {
+  const parts = [
+    project.waiting ? `${project.waiting} ${project.waiting === 1 ? 'question' : 'questions'}` : '',
+    project.paused
+      ? 'paused'
+      : project.busy
+        ? `working · ${project.busy === 1 ? '1 agent' : `${project.busy} agents`}`
+        : '',
+    sleepLine(project).replace(/ · $/, ''),
+    project.warm ? warmLine(project.warm, now) : 'Keep warm unknown',
+  ]
+  return parts.filter(Boolean).join(' · ')
+}
+
+function SwitcherRow(props: {
+  project: RailProject
+  now: number
+  leaving: ReturnType<typeof useLeaving>
+}) {
+  const project = () => props.project
+  return (
+    <div
+      class={cn(
+        'flex min-h-14 items-stretch gap-1 rounded-lg',
+        project().current && 'bg-accent text-foreground',
+      )}
+    >
+      <a
+        aria-busy={props.leaving.is(project()) ? 'true' : undefined}
+        aria-current={project().current ? 'page' : undefined}
+        class="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/60"
+        href={href(project(), false)}
+        onClick={(event) => {
+          if (project().current) {
+            event.preventDefault()
+            setSwitcher(false)
+          } else props.leaving.open(project())(event)
+        }}
+        rel={rel(project())}
+        target={target(project())}
+      >
+        <span class="relative flex size-10 shrink-0 items-center justify-center font-mono text-[14px]">
+          <Tint
+            class={cn(
+              'rounded-md',
+              props.leaving.is(project()) && 'animate-pulse ring-2 ring-foreground/40',
+            )}
+            current={project().current}
+            project={project()}
+          />
+          <span class="relative font-semibold text-neutral-900 dark:text-neutral-50">
+            {project().abbr}
+          </span>
+          <Sleep project={project()} />
+          <Show when={project().busy || project().paused}>
+            <span class="absolute -bottom-0.5 -left-0.5 flex size-3.5 items-center justify-center rounded-full bg-background">
+              <Spinner busy={project().busy} paused={project().paused} />
+            </span>
+          </Show>
+          <Show when={project().warm}>
+            <span class="absolute -right-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-background">
+              <Flame now={props.now} warm={project().warm} />
+            </span>
+          </Show>
+        </span>
+        <span class="min-w-0 flex-1">
+          <span class="flex items-center gap-1 text-[15px] text-foreground">
+            <span class="truncate">{project().name}</span>
+            <Show when={project().remote}>
+              <ArrowUpRightIcon class="size-3.5 shrink-0 text-muted-foreground" />
+            </Show>
+          </span>
+          <span
+            class={cn(
+              'block font-mono text-[11px] break-words',
+              project().warm && heat(project().warm!, props.now) === 'failed'
+                ? 'text-red-500'
+                : 'text-muted-foreground',
+            )}
+          >
+            {statusLine(project(), props.now)}
+          </span>
+        </span>
+      </a>
+      <Show when={project().waiting}>
+        <a
+          aria-label={waitingHint(project(), props.now)}
+          class={cn(
+            'flex min-w-11 shrink-0 items-center justify-center self-center rounded-lg px-2 font-mono text-[13px] font-semibold text-warning outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/60',
+            stale(project(), props.now) && 'opacity-50',
+          )}
+          href={href(project())}
+          onClick={props.leaving.open(project())}
+          rel={rel(project())}
+          style={{ 'min-height': '2.75rem' }}
+          target={target(project())}
+        >
+          {project().waiting}
+        </a>
+      </Show>
+    </div>
+  )
+}
+
+/**
+ * The phone's project list: every project on a full-screen sheet within the safe areas, a header per group, one row
+ * each with its full name and the rail's status words. Esc, the back button and the close button close it.
+ */
+function Switcher(props: {
+  groups: [string, RailProject[]][]
+  now: number
+  leaving: ReturnType<typeof useLeaving>
+}) {
+  const close = () => setSwitcher(false)
+  const release = holdEscape(close)
+  history.pushState({ projectRailSwitcher: true }, '')
+  const popped = new AbortController()
+  addEventListener('popstate', close, { signal: popped.signal })
+  onCleanup(() => {
+    setSwitcher(false)
+    release()
+    popped.abort()
+    if (history.state?.projectRailSwitcher) history.back()
+  })
+  return (
+    <div
+      aria-label="All projects"
+      aria-modal="true"
+      class="fixed inset-0 z-[60] flex flex-col bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+      role="dialog"
+    >
+      <div class="flex h-14 shrink-0 items-center justify-between border-b border-border/70 pr-[max(0.5rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))]">
+        <span class="text-[16px] font-semibold">Projects</span>
+        <button
+          aria-label="Close"
+          class="flex size-11 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={close}
+          type="button"
+        >
+          <XIcon class="size-5" />
+        </button>
+      </div>
+      <div class="flex-1 overflow-y-auto px-[max(0.5rem,env(safe-area-inset-left))] pb-4">
+        <For each={props.groups} keyed={(group) => group[0]}>
+          {(group) => (
+            <section>
+              <h2 class="flex items-center gap-2 px-2 pt-4 pb-1 font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                <span
+                  aria-hidden="true"
+                  class="size-2 rounded-full bg-[oklch(0.75_0.12_var(--h))]"
+                  style={{ '--h': `${group()[1][0].hue ?? 0}` }}
+                />
+                {blockName(group()[1])}
+              </h2>
+              <For each={group()[1]} keyed={(project) => project.url}>
+                {(project) => (
+                  <SwitcherRow leaving={props.leaving} now={props.now} project={project()} />
+                )}
+              </For>
+            </section>
+          )}
+        </For>
+      </div>
+    </div>
+  )
+}
+
 /**
  * The rail keeps its 44px column in the layout; on hover (or keyboard focus) its panel widens over the app to show
  * names, machines and keep-warm, and narrows again when the pointer leaves.
@@ -712,10 +890,10 @@ function Rail() {
       >
         <div
           class={cn(
-            'group/rail flex w-11 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-r border-border/70 bg-sidebar px-1.5 py-2',
+            'group/rail flex flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-r border-border/70 bg-sidebar px-1.5 py-2',
             viewport() === 'phone'
-              ? 'fixed inset-y-0 left-[min(85%,26rem)] z-50 pt-[calc(env(safe-area-inset-top)+0.5rem)]'
-              : 'absolute inset-y-0 left-0 z-40 transition-[width,box-shadow] duration-150 ease-out hover:w-64 hover:shadow-xl hover:delay-200 has-[:focus-visible]:w-64 has-[:focus-visible]:shadow-xl has-data-open:w-64 has-data-open:shadow-xl',
+              ? 'fixed inset-y-0 left-[min(85%,26rem)] z-50 w-14 pt-[calc(env(safe-area-inset-top)+0.5rem)]'
+              : 'absolute inset-y-0 left-0 z-40 w-11 transition-[width,box-shadow] duration-150 ease-out hover:w-64 hover:shadow-xl hover:delay-200 has-[:focus-visible]:w-64 has-[:focus-visible]:shadow-xl has-data-open:w-64 has-data-open:shadow-xl',
           )}
           {...order.handlers}
         >
@@ -725,7 +903,12 @@ function Rail() {
               class="flex min-w-0 flex-1 shrink-0 items-center gap-2.5 rounded-md text-muted-foreground transition-colors outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               href="/"
             >
-              <span class="flex size-8 shrink-0 items-center justify-center">
+              <span
+                class={cn(
+                  'flex shrink-0 items-center justify-center',
+                  viewport() === 'phone' ? 'size-10' : 'size-8',
+                )}
+              >
                 <HouseIcon class="size-4" />
               </span>
               <span class="text-[12px] whitespace-nowrap">Home</span>
@@ -733,7 +916,15 @@ function Rail() {
             <SortToggle class="hidden group-hover/rail:grid group-has-data-open/rail:grid group-has-[:focus-visible]/rail:grid" />
           </div>
           <Show when={viewport() === 'phone'}>
-            <SortToggle class="grid" />
+            <button
+              aria-label="All projects"
+              class="flex size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setSwitcher(true)}
+              type="button"
+            >
+              <LayoutListIcon class="size-4" />
+            </button>
+            <SortToggle class="grid size-10" />
           </Show>
           <For each={groups()} keyed={(group) => group[0]}>
             {(group, i) => (
@@ -759,6 +950,9 @@ function Rail() {
             </Show>
           </div>
         </div>
+        <Show when={viewport() === 'phone' && switcher()}>
+          <Switcher groups={groups()} leaving={leaving} now={now()} />
+        </Show>
       </nav>
     </Show>
   )
