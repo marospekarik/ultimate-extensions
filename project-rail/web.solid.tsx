@@ -34,29 +34,30 @@ import { Footer } from './footer.solid.tsx'
 import { ManageAction, ProjectsAction, SeenAction } from './refs.ts'
 import type { RailOp, RailProject, RailWarm } from './refs.ts'
 
-/**
- * Every folder gets its own hue: Ultimate keeps brand purple, the others are spread evenly round the rest of the wheel
- * in name order, so the colours differ and stay put for as long as the project set does.
- */
-const BRAND_HUE = 300
-function hues(folders: string[]) {
-  const others = [...new Set(folders)].filter((f) => f !== 'ultimate').toSorted()
-  const map = new Map<string, number>([['ultimate', BRAND_HUE]])
-  others.forEach((f, k) => map.set(f, (BRAND_HUE + ((k + 1) * 360) / (others.length + 1)) % 360))
-  return map
-}
+/** Lightness and chroma steps inside a group's hue: a project's shade is its place in the group. */
+const LIGHT = [0.9, 0.85, 0.8, 0.75]
+const DARK = [0.36, 0.42, 0.48, 0.54]
+const CHROMA = [0.06, 0.08, 0.1, 0.12]
 
-function Tint(props: { hue?: number; current: boolean; class?: string }) {
+function Tint(props: { project: RailProject; current: boolean; class?: string }) {
+  const shade = () => props.project.shade
+  const at = (steps: number[], fallback: number) =>
+    shade() === undefined ? fallback : steps[shade()!]
   return (
     <span
       aria-hidden="true"
       class={cn(
-        'absolute inset-0 bg-[oklch(0.88_0.07_var(--h))] dark:bg-[oklch(0.42_0.07_var(--h))]',
+        'absolute inset-0 bg-[oklch(var(--ll)_var(--c)_var(--h))] dark:bg-[oklch(var(--ld)_var(--c)_var(--h))]',
         props.current ? 'ring-2 ring-foreground/70' : 'opacity-80',
         props.class,
       )}
-      data-project-hue={props.hue}
-      style={{ '--h': `${props.hue ?? 0}` }}
+      data-project-hue={props.project.hue}
+      style={{
+        '--h': `${props.project.hue ?? 0}`,
+        '--ll': `${at(LIGHT, 0.88)}`,
+        '--ld': `${at(DARK, 0.42)}`,
+        '--c': `${at(CHROMA, 0.07)}`,
+      }}
     />
   )
 }
@@ -123,9 +124,9 @@ function toggleSort() {
 const isWarm = (project: RailProject) =>
   project.warm !== undefined && heat(project.warm, Date.now()) === 'warm' ? 1 : 0
 
-/** Within each machine: most open questions first, then warm projects, then the name order. */
+/** Within each block (a group, or a machine's ungrouped tiles): most open questions first, then warm projects, then the name order. */
 function sortedByPending(projects: RailProject[]) {
-  return byMachine(projects).flatMap(([, group]) =>
+  return blocks(projects).flatMap(([, group]) =>
     sortOn()
       ? group.toSorted((a, b) => (b.waiting ?? 0) - (a.waiting ?? 0) || isWarm(b) - isWarm(a))
       : group,
@@ -228,7 +229,7 @@ function useOrder(projects: () => RailProject[]) {
     const list = projects()
     const rank = (url: string) => order.indexOf(url)
     const known = list.filter((project) => rank(project.url) >= 0)
-    return byMachine(
+    return blocks(
       list.length === known.length
         ? known.toSorted((a, b) => rank(a.url) - rank(b.url))
         : sortedByPending(list),
@@ -348,13 +349,22 @@ function ProjectMenu(props: { project: RailProject; refetch: () => unknown; clas
   )
 }
 
-/** Tiles by machine, this machine first (the server lists it first, sorted by name). */
-function byMachine(projects: RailProject[]) {
-  const groups = new Map<string, RailProject[]>()
-  for (const project of projects)
-    groups.set(project.machine, [...(groups.get(project.machine) ?? []), project])
-  return [...groups]
+/**
+ * Tiles in blocks: one per group, in the config's order (local projects outside every group are the last "Other"),
+ * then one per machine for remote tiles no group names, each in the order the server listed them.
+ */
+function blocks(projects: RailProject[]) {
+  const map = new Map<string, RailProject[]>()
+  for (const project of projects) {
+    const key = project.group ? `group:${project.group}` : `machine:${project.machine}`
+    map.set(key, [...(map.get(key) ?? []), project])
+  }
+  return [...map].toSorted(
+    ([, a], [, b]) => (a[0].groupIndex ?? Infinity) - (b[0].groupIndex ?? Infinity),
+  )
 }
+
+const blockName = (projects: RailProject[]) => projects[0].group ?? projects[0].machine
 
 const clock = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -540,7 +550,6 @@ function Badge(props: { count?: number; class?: string | false; stale?: boolean;
 function Row(props: {
   project: RailProject
   now: number
-  hues: Map<string, number>
   leaving: ReturnType<typeof useLeaving>
   refetch: () => unknown
   rising?: boolean
@@ -574,7 +583,7 @@ function Row(props: {
                 props.leaving.is(project()) && 'animate-pulse ring-2 ring-foreground/40',
               )}
               current={project().current}
-              hue={props.hues.get(project().folder)}
+              project={project()}
             />
             <span class="relative font-semibold text-neutral-900 dark:text-neutral-50">
               {project().abbr}
@@ -655,8 +664,8 @@ function Row(props: {
   )
 }
 
-/** A machine's heading: a short rule in the collapsed rail, its name once the rail opens. */
-function Machine(props: { name: string; first: boolean }) {
+/** A block's heading (a group or a machine): a short rule in the collapsed rail, its name once the rail opens. */
+function Heading(props: { name: string; first: boolean }) {
   return (
     <div class="relative mt-1.5 flex h-4 w-full shrink-0 items-center">
       <span
@@ -685,7 +694,6 @@ function Rail() {
   const leaving = useLeaving()
   const order = useOrder(projects)
   const groups = order.groups
-  const hueOf = createMemo(() => hues(projects().map((project) => project.folder)))
   return (
     <Show when={projects().length >= 2 && (viewport() !== 'phone' || sidebar())}>
       <nav
@@ -720,11 +728,10 @@ function Rail() {
           <For each={groups()} keyed={(group) => group[0]}>
             {(group, i) => (
               <div class="contents">
-                <Machine first={i() === 0} name={group()[0]} />
+                <Heading first={i() === 0} name={blockName(group()[1])} />
                 <For each={group()[1]} keyed={(project) => project.url}>
                   {(project) => (
                     <Row
-                      hues={hueOf()}
                       leaving={leaving}
                       now={now()}
                       project={project()}

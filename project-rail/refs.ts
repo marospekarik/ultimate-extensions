@@ -23,6 +23,14 @@ export type RailProject = {
   url: string
   /** Machine it runs on: this machine's hostname, or the `remotes` key. */
   machine: string
+  /** Name of its group in `project-rail.json`; 'Other' for a local project outside every group. Absent without groups. */
+  group?: string
+  /** The group's place in the config: groups keep this order. */
+  groupIndex?: number
+  /** The group's hue; absent for 'Other'. */
+  hue?: number
+  /** The project's place in its group (0-3): lightness steps within the hue. */
+  shade?: number
   /** Its HTTPS port on the tailnet, when it has one. */
   tailnetPort?: number
   /** Machine hosting it, for a project that runs elsewhere; `url` is then its own address. */

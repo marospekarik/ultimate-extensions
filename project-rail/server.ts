@@ -168,7 +168,44 @@ async function seenChapters(userHome: string): Promise<Record<string, string>> {
   return (await readRailFile(userHome)).seen ?? {}
 }
 
-type RailFile = { seen?: Record<string, string>; inbox?: Record<string, number[]> }
+type RailFile = {
+  seen?: Record<string, string>
+  inbox?: Record<string, number[]>
+  groups?: Record<string, string[]>
+}
+
+const BRAND_HUE = 300
+/** Name of the block of local projects no group names; a group of the same name cannot be told apart in the rail. */
+const OTHER = 'Other'
+/** Lightness steps a project cycles through inside its group's hue. */
+const SHADES = 4
+
+/**
+ * Where a project sits in the user's groups: the group's name and order, its hue (Ultimate's own group keeps brand
+ * purple, the others are spread round the wheel in config order) and its place in the group as a shade. Depends only
+ * on the config, so a project outside it never recolours another.
+ */
+function placement(config: unknown) {
+  const groups: Record<string, string[]> = Object.fromEntries(
+    Object.entries(config && typeof config === 'object' ? config : {}).filter(([, folders]) =>
+      Array.isArray(folders),
+    ),
+  )
+  const names = Object.keys(groups)
+  const branded = names.find((name) => groups[name].includes('ultimate'))
+  const others = names.filter((name) => name !== branded)
+  return (folder: string, local: boolean) => {
+    const index = names.findIndex((name) => groups[name].includes(folder))
+    if (index < 0)
+      return names.length && local ? { group: OTHER, groupIndex: names.length } : {}
+    const name = names[index]
+    const hue =
+      name === branded
+        ? BRAND_HUE
+        : (BRAND_HUE + ((others.indexOf(name) + 1) * 360) / (others.length + 1)) % 360
+    return { group: name, groupIndex: index, hue, shade: groups[name].indexOf(folder) % SHADES }
+  }
+}
 
 async function readRailFile(userHome: string): Promise<RailFile> {
   try {
@@ -282,6 +319,8 @@ export const actions = {
       ...live.map((project) => project.name),
       ...remote.map((r) => r.name),
     ])
+    const file = await readRailFile(host.userHome)
+    const place = placement(file.groups)
     const remoteTiles = remote.map(async (r, i) => ({
       name: r.name,
       folder: r.name,
@@ -290,9 +329,9 @@ export const actions = {
       url: r.url,
       machine: r.machine,
       remote: r.machine,
+      ...place(r.name, false),
       ...(await details(r.url)),
     }))
-    const file = await readRailFile(host.userHome)
     const seen = file.seen ?? {}
     const inbox = file.inbox ?? {}
     const before = JSON.stringify({ seen, inbox })
@@ -315,6 +354,7 @@ export const actions = {
           current: project.current,
           url,
           machine: here,
+          ...place(basename(project.root ?? project.name), true),
           ...(port ? { tailnetPort: port } : {}),
           ...rest,
           ...(unseen === undefined ? {} : { unseen }),
@@ -329,7 +369,7 @@ export const actions = {
     if (JSON.stringify({ seen, inbox }) !== before)
       await writeFile(
         join(host.userHome, '.ultimate/project-rail.json'),
-        `${JSON.stringify({ seen, inbox }, null, 2)}\n`,
+        `${JSON.stringify({ ...file, seen, inbox }, null, 2)}\n`,
       )
     return tiles
   },
