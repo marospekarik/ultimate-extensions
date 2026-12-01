@@ -555,6 +555,8 @@ function Row(props: {
   rising?: boolean
 }) {
   const project = () => props.project
+  const viewport = useViewport()
+  const compact = () => viewport() !== 'phone'
   return (
     <div class="flex w-full shrink-0 items-center gap-1" data-rail-url={project().url}>
       <a
@@ -575,8 +577,13 @@ function Row(props: {
           (project().remote ? `Opens in a new tab (on ${project().remote})` : undefined)
         }
       >
-        <span class="flex w-8 shrink-0 flex-col items-center">
-          <span class="relative flex size-8 shrink-0 items-center justify-center font-mono text-[12px]">
+        <span class={cn('flex shrink-0 flex-col items-center', compact() ? 'w-7' : 'w-8')}>
+          <span
+            class={cn(
+              'relative flex shrink-0 items-center justify-center font-mono text-[12px]',
+              compact() ? 'size-7' : 'size-8',
+            )}
+          >
             <Tint
               class={cn(
                 'rounded-md',
@@ -607,7 +614,10 @@ function Row(props: {
             </Show>
           </span>
           <span
-            class="h-3 font-mono text-[9px] leading-3 text-muted-foreground tabular-nums"
+            class={cn(
+              'font-mono text-[9px] text-muted-foreground tabular-nums',
+              compact() ? 'h-2.5 leading-2.5' : 'h-3 leading-3',
+            )}
             title={
               project().tokens === undefined
                 ? undefined
@@ -667,7 +677,7 @@ function Row(props: {
 /** A block's heading (a group or a machine): a short rule in the collapsed rail, its name once the rail opens. */
 function Heading(props: { name: string; first: boolean }) {
   return (
-    <div class="relative mt-1.5 flex h-4 w-full shrink-0 items-center">
+    <div class="relative mt-0.5 flex h-3 w-full shrink-0 items-center">
       <span
         class={cn(
           'mx-auto h-px w-5 bg-border transition-opacity group-hover/rail:opacity-0 group-has-[:focus-visible]/rail:opacity-0',
@@ -702,7 +712,7 @@ function Rail() {
       >
         <div
           class={cn(
-            'group/rail flex w-11 flex-col gap-1 overflow-x-hidden overflow-y-auto border-r border-border/70 bg-sidebar px-1.5 py-2',
+            'group/rail flex w-11 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-r border-border/70 bg-sidebar px-1.5 py-2',
             viewport() === 'phone'
               ? 'fixed inset-y-0 left-[min(85%,26rem)] z-50 pt-[calc(env(safe-area-inset-top)+0.5rem)]'
               : 'absolute inset-y-0 left-0 z-40 transition-[width,box-shadow] duration-150 ease-out hover:w-64 hover:shadow-xl hover:delay-200 has-[:focus-visible]:w-64 has-[:focus-visible]:shadow-xl has-data-open:w-64 has-data-open:shadow-xl',
