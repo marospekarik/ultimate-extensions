@@ -5,9 +5,13 @@ import type { Doc } from "./refs.ts";
 export const hashOf = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 
+const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+
 function split(text: string) {
   try {
-    return parseFrontmatter(text);
+    const { frontmatter } = parseFrontmatter(text);
+    const head = FRONTMATTER.exec(text);
+    return { frontmatter, body: head ? text.slice(head[0].length) : text };
   } catch {
     return { frontmatter: {}, body: text };
   }
