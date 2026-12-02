@@ -1,6 +1,13 @@
 /** @jsxImportSource @solidjs/web */
 import { PlusIcon } from "@lucide/solid";
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import { Button } from "@/components/ui/button.solid.tsx";
 import { Textarea } from "@/components/ui/input.solid.tsx";
 import { Markdown } from "@/components/markdown/markdown.solid.tsx";
@@ -13,6 +20,9 @@ import {
   spans,
 } from "./blocks.ts";
 import type { Block, Kind, Source } from "./blocks.ts";
+import { RewriteDialog, RewriteToolbar } from "./rewrite.solid.tsx";
+import type { Job } from "./rewrite.solid.tsx";
+import type { RewriteMode } from "./rewrite-defaults.ts";
 
 const kindClass: Record<Kind, string> = {
   h1: "text-[17px] leading-snug font-semibold tracking-tight",
@@ -72,6 +82,7 @@ function BlockEditor(props: {
   onChange: (text: string) => void;
   onKey: (event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) => void;
   onBlur: () => void;
+  onSelection: (range: { start: number; end: number; top: number } | null) => void;
 }) {
   let area: HTMLTextAreaElement | undefined;
   const kind = () => kindOf(props.block.text);
@@ -85,6 +96,19 @@ function BlockEditor(props: {
       area.scrollIntoView({ block: "nearest" });
     },
   );
+  onSettled(() => {
+    const report = () => {
+      if (!area || document.activeElement !== area) return;
+      const { selectionStart: start, selectionEnd: end, value } = area;
+      props.onSelection(
+        value.slice(start, end).trim()
+          ? { start, end, top: area.getBoundingClientRect().top }
+          : null,
+      );
+    };
+    document.addEventListener("selectionchange", report);
+    return () => document.removeEventListener("selectionchange", report);
+  });
   return (
     <div class="bg-muted/30 ring-brand/40 -mx-2 grid rounded-md px-2 py-1 ring-1">
       <Mirror kind={kind()} text={props.block.text} />
@@ -221,7 +245,40 @@ export function Editor(props: {
       open(index + 1, "start");
     }
   };
+  const [selection, setSelection] = createSignal<{
+    index: number;
+    start: number;
+    end: number;
+    top: number;
+  } | null>(null);
+  const [job, setJob] = createSignal<Job | null>(null);
+  let root: HTMLDivElement | undefined;
+  const rewrite = (mode: RewriteMode) => {
+    const current = selection();
+    const block = current && source().blocks[current.index];
+    if (!current || !block) return;
+    setJob({
+      mode,
+      index: current.index,
+      start: current.start,
+      end: current.end,
+      text: block.text.slice(current.start, current.end),
+    });
+  };
+  const approve = (text: string) => {
+    const target = job();
+    const block = target && source().blocks[target.index];
+    setJob(null);
+    if (!target || !block) return;
+    if (block.text.slice(target.start, target.end) !== target.text) return;
+    edit(
+      target.index,
+      block.text.slice(0, target.start) + text + block.text.slice(target.end),
+    );
+    open(target.index);
+  };
   const leave = (index: number) => {
+    setSelection((current) => (current?.index === index ? null : current));
     setActive((current) => (current?.index === index ? null : current));
     if (
       source().blocks[index]?.text.trim() === "" &&
@@ -244,7 +301,7 @@ export function Editor(props: {
     open(blocks.length - 1);
   };
   return (
-    <div class="space-y-1">
+    <div class="relative space-y-1" ref={root}>
       <For each={source().blocks} keyed={false}>
         {(block, index) => (
           <Show
@@ -271,6 +328,9 @@ export function Editor(props: {
                 onBlur={() => leave(index)}
                 onChange={(value) => edit(index, value)}
                 onKey={(event) => onKey(event, index)}
+                onSelection={(range) =>
+                  setSelection(range && { index, ...range })
+                }
               />
             )}
           </Show>
@@ -285,6 +345,23 @@ export function Editor(props: {
         <PlusIcon class="size-3.5" />
         Add text
       </Button>
+      <Show when={selection()}>
+        {(current) => (
+          <RewriteToolbar
+            onRun={rewrite}
+            top={current().top - (root?.getBoundingClientRect().top ?? 0)}
+          />
+        )}
+      </Show>
+      <RewriteDialog
+        job={job()}
+        onApprove={approve}
+        onClose={() => {
+          const target = job();
+          setJob(null);
+          if (target) open(target.index);
+        }}
+      />
     </div>
   );
 }

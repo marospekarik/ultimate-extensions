@@ -86,6 +86,7 @@ import {
 } from "@/sdk/solid";
 import type { SolidEntryProps } from "@/sdk/solid";
 import { Editor } from "./editor.solid.tsx";
+import { RewriteSettingsDialog } from "./rewrite.solid.tsx";
 import { DocTree, JumpDialog, jumpDialog, Reports } from "./files.solid.tsx";
 import { Link } from "./link.solid.tsx";
 import {
@@ -2082,6 +2083,7 @@ function Docs() {
             {files(true)}
           </FilesDrawer>
         </Show>
+        <RewriteSettingsDialog />
         <JumpDialog
           onSelect={(next) => {
             setSelected(next);

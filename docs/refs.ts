@@ -225,3 +225,19 @@ export const PromoteAction = actionRef<
     dry?: boolean;
   }
 >("docs", "promote");
+
+/** `{ mode, text }` → the selected text rewritten by the model in the Docs rewrite settings. User only. */
+export const RewriteAction = actionRef<
+  { mode: "paraphrase" | "grammar"; text: string },
+  { text: string; model: string }
+>("docs", "rewrite");
+/** No arguments → the machine-wide rewrite settings (`~/.ultimate/docs-rewrite.json`), defaults filled in. */
+export const RewriteSettingsAction = actionRef<
+  null,
+  { model: string; paraphrase: string; grammar: string }
+>("docs", "rewriteSettings");
+/** User only: `{ model, paraphrase, grammar }` → saves the machine-wide rewrite settings and returns them. */
+export const RewriteSaveAction = actionRef<
+  { model: string; paraphrase: string; grammar: string },
+  { model: string; paraphrase: string; grammar: string }
+>("docs", "rewriteSave");

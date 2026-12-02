@@ -34,6 +34,7 @@ import {
   writeReport,
 } from "./reports.ts";
 import { plan, promote } from "./promote.ts";
+import { readRewrite, rewrite, saveRewrite } from "./rewrite.ts";
 import { titleOf } from "./tree.ts";
 import { uploads } from "./upload.ts";
 
@@ -49,6 +50,7 @@ type Host = {
   projectRoot: string;
   userHome: string;
   home: string;
+  modelRuntime: { getAvailableSnapshot(): { provider: string; id: string }[] };
   projects(): Promise<Project[]>;
   want<S>(api: { name: string }): S | undefined;
   harness(): Harness;
@@ -58,7 +60,7 @@ type Host = {
   onClose(run: () => Promise<void>): void;
 };
 
-type Ctx = { host: Host };
+type Ctx = { host: Host; signal: AbortSignal };
 
 const execFileAsync = promisify(execFile);
 const runGit = (cwd: string, args: string[]) =>
@@ -451,6 +453,8 @@ export const userActions = [
   "abort",
   "remove",
   "promote",
+  "rewrite",
+  "rewriteSave",
 ];
 
 export const actions = {
@@ -498,6 +502,10 @@ export const actions = {
       typeof promote
     >[1]),
   sweep: (_args: unknown, { host }: Ctx) => sweep(host, Date.now()),
+  rewriteSettings: (_args: unknown, { host }: Ctx) => readRewrite(host),
+  rewriteSave: (args: unknown, { host }: Ctx) => saveRewrite(host, args),
+  rewrite: (args: unknown, { host, signal }: Ctx) =>
+    rewrite(host, args, signal),
   begin: (args: unknown, { host }: Ctx) => {
     const { dir, name, size, onConflict } = (args ?? {}) as Record<
       string,
