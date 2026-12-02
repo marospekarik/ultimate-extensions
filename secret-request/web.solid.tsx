@@ -22,6 +22,8 @@ import {
   type SolidEntryProps,
   type SolidToolProps,
 } from '@/sdk/solid'
+import { names, pendingItems, rowOf } from './items.ts'
+import type { Pending, ProjectRequests } from './items.ts'
 import { REQUESTS_KIND, RESULT_KIND } from './types.ts'
 import type { Counts, RequestState, Result, SecretRequest } from './types.ts'
 
@@ -31,7 +33,6 @@ const SubmitAction = actionRef<{ request: string; secrets: Record<string, string
 /** `{ request, project? }` → closes the request without writing; user-only. */
 const CancelAction = actionRef<{ request: string; project?: string }, null>('secret-request', 'cancel')
 /** No arguments → every running project's pending requests on this machine. */
-type ProjectRequests = { project: string; current: boolean; requests: SecretRequest[] }
 const AllAction = actionRef<null, ProjectRequests[]>('secret-request', 'all')
 
 /** The Inbox's `InboxItems` point (`extensions/inbox/points.web.ts`), declared by its id: a user extension can't import it. */
@@ -47,8 +48,6 @@ function useRequest(id: () => string | undefined) {
     return wanted ? requests()?.requests.find((item) => item.id === wanted) : undefined
   })
 }
-
-const names = (item: SecretRequest) => item.fields.map((field) => field.name).join(', ')
 
 function Form(props: { request: SecretRequest; project?: string; done?: () => void }) {
   const [values, setValues] = createSignal<Record<string, string>>({})
@@ -207,8 +206,6 @@ function InboxPane(props: { request: SecretRequest; project: string; remote: boo
   )
 }
 
-type Pending = { key: string; project: string; remote: boolean; request: SecretRequest }
-
 /**
  * Every pending request of every running project on this machine as an Inbox item, its pane the masked form: this
  * project's live from its document as `secret:<id>`, the others' from the `all` read as `secret:<project>:<id>`.
@@ -216,17 +213,7 @@ type Pending = { key: string; project: string; remote: boolean; request: SecretR
 function useInboxItems() {
   const requests = useDocOf(() => ROOT, RequestsDoc)
   const all = useAction(AllAction, null, { conversation: ROOT, every: 15_000, focus: true, onError: () => {} })
-  const here = createMemo(() => all.data()?.find((each) => each.current)?.project ?? 'this project')
-  const pending = createMemo<Pending[]>(() => [
-    ...(requests()?.requests ?? [])
-      .filter((item) => item.state === 'pending')
-      .map((request) => ({ key: `secret:${request.id}`, project: here(), remote: false, request })),
-    ...(all.data() ?? [])
-      .filter((each) => !each.current)
-      .flatMap((each) =>
-        each.requests.map((request) => ({ key: `secret:${each.project}:${request.id}`, project: each.project, remote: true, request })),
-      ),
-  ])
+  const pending = createMemo<Pending[]>(() => pendingItems(requests()?.requests, all.data()))
   const items = mapArray(
     () => pending().map((item) => item.key),
     (key) => {
@@ -240,12 +227,8 @@ function useInboxItems() {
         const entry = item()
         if (!entry) return undefined
         return {
-          key: entry.key,
-          at: entry.request.at,
+          ...rowOf(entry),
           ...(entry.remote ? {} : { conversation: entry.request.conversation as ConversationId }),
-          tag: 'key',
-          title: entry.request.purpose,
-          gist: `${entry.project} · ${names(entry.request)}`,
           pane,
         } satisfies InboxItem
       }
