@@ -7,7 +7,7 @@ changes Ultimate itself.
 | Extension                         | What it does                                                                                       |
 | --------------------------------- | -------------------------------------------------------------------------------------------------- |
 | [docs](docs)                      | Docs app: the repo's Markdown and PDFs and the project's reports; edit, add, delete, comment.  |
-| [hermes-research](hermes-research) | A `hermes_research` tool: runs a Hermes researcher brief with a live card in the transcript.       |
+| [ephemeral](ephemeral)            | An `ephemeral` tool: a throwaway agent runs one task in a bwrap sandbox that is deleted afterwards. |
 | [project-rail](project-rail)      | A rail of tiles at the window's left edge, one per running Ultimate project, grouped by machine.   |
 | [pull-requests](pull-requests)    | Review and merge the project's open GitHub pull requests without leaving Ultimate.                 |
 | [secret-request](secret-request) | A `request_secret` tool: a masked card writes an external service's keys into a dotenv file.     |
