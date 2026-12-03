@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { LoaderCircle } from '@lucide/solid'
+import { LoaderCircle, Play } from '@lucide/solid'
 import { createEffect, createMemo, createSignal, For, mapArray, Match, Show, Switch } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
@@ -19,6 +19,8 @@ import {
   openPanel,
   provide,
   ROOT,
+  showSurface,
+  switchConversation,
   useAction,
   useDocOf,
   useEnabled,
@@ -34,6 +36,7 @@ const SignInAction = actionRef<{ name: string }, { url?: string }>('mcp', 'signI
 const CompleteSignInAction = actionRef<{ name: string; redirectUrl: string }, Server[]>('mcp', 'completeSignIn')
 const TodosDoc = docRef<{ next: number; items: Todo[] }>('todos')
 const DoneAction = actionRef<{ id: number }, Todo>('todos', 'done')
+const StandingAction = actionRef<{ name: string }, ConversationId>('subagents', 'standing')
 
 /** The Inbox's `InboxItems` point (`extensions/inbox/points.web.ts`), declared by its id. */
 type InboxItem = { key: string; at: number; conversation?: ConversationId; tag: string; title: string; gist?: string; pane: JSX.Element }
@@ -152,6 +155,30 @@ function TodoRow(props: { todo: Todo }) {
       <div class="flex min-w-0 items-start gap-2">
         <span class="min-w-0 flex-1 font-sans text-[13px] leading-snug text-foreground/90">{props.todo.text}</span>
         <span class="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">{formatAgo(props.todo.at)}</span>
+        <Button
+          aria-label={`Ask @ultimate to help with to-do #${props.todo.id}: ${props.todo.text}`}
+          class="h-6 shrink-0 gap-1.5 px-2 text-[11.5px]"
+          disabled={busy()}
+          onClick={(_, details) => {
+            const todo = props.todo
+            const source = details.source
+            return run(async () => {
+              const id = await api.action(StandingAction, { name: 'ultimate' })
+              events.emit('ultimate:sent', { conversationId: id })
+              await writingAs(source, () => api.submit(`Help me with to-do #${todo.id}: ${todo.text}`, 'followUp', id))
+              writingAs(source, () => {
+                showSurface('agent')
+                switchConversation(id)
+              })
+            })
+          }}
+          size="sm"
+          title="Ask @ultimate to help with this"
+          variant="outline"
+        >
+          <Play class="size-3" />
+          Start
+        </Button>
         <Button
           aria-label={`Mark to-do #${props.todo.id} done`}
           class="h-6 shrink-0 gap-1.5 px-2 text-[11.5px]"
