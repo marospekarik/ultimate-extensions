@@ -31,6 +31,8 @@ export type RailProject = {
   hue?: number
   /** The project's place in its group (0-3): lightness steps within the hue. */
   shade?: number
+  /** Data URL of its icon from `icons` in `project-rail.json`; absent without one. */
+  icon?: string
   /** Its HTTPS port on the tailnet, when it has one. */
   tailnetPort?: number
   /** Machine hosting it, for a project that runs elsewhere; `url` is then its own address. */

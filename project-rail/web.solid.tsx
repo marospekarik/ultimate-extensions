@@ -42,6 +42,30 @@ const LIGHT = [0.9, 0.85, 0.8, 0.75]
 const DARK = [0.36, 0.42, 0.48, 0.54]
 const CHROMA = [0.06, 0.08, 0.1, 0.12]
 
+/** The project's icon inside its chip, else (or when the image fails) its letters. */
+function Face(props: { project: RailProject; class?: string }) {
+  const [failed, setFailed] = createSignal<string>()
+  return (
+    <Show
+      when={props.project.icon && failed() !== props.project.icon}
+      fallback={
+        <span
+          class={cn('relative font-semibold text-neutral-900 dark:text-neutral-50', props.class)}
+        >
+          {props.project.abbr}
+        </span>
+      }
+    >
+      <img
+        alt=""
+        class="relative size-full rounded-md object-contain"
+        onError={() => setFailed(props.project.icon)}
+        src={props.project.icon}
+      />
+    </Show>
+  )
+}
+
 function Tint(props: { project: RailProject; current: boolean; class?: string }) {
   const shade = () => props.project.shade
   const at = (steps: number[], fallback: number) =>
@@ -595,14 +619,7 @@ function Row(props: {
               current={project().current}
               project={project()}
             />
-            <span
-              class={cn(
-                'relative font-semibold text-neutral-900 dark:text-neutral-50',
-                !compact() && 'text-[14px]',
-              )}
-            >
-              {project().abbr}
-            </span>
+            <Face class={cn(!compact() && 'text-[14px]')} project={project()} />
             <Badge
               count={project().waiting}
               hint={waitingHint(project(), props.now)}
@@ -752,9 +769,7 @@ function SwitcherRow(props: {
             current={project().current}
             project={project()}
           />
-          <span class="relative font-semibold text-neutral-900 dark:text-neutral-50">
-            {project().abbr}
-          </span>
+          <Face project={project()} />
           <Sleep project={project()} />
           <Show when={project().busy || project().paused}>
             <span class="absolute -bottom-0.5 -left-0.5 flex size-3.5 items-center justify-center rounded-full bg-background">

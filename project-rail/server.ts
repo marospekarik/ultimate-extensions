@@ -1,7 +1,7 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { defineExtension } from '@earendil-works/pi-durable'
-import { basename, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import type { RailOp, RailWarm } from './refs.ts'
 
 const OPS: RailOp[] = ['warm-on', 'warm-off', 'compact-off', 'dream', 'dream-sleep', 'disarm']
@@ -172,6 +172,7 @@ type RailFile = {
   seen?: Record<string, string>
   inbox?: Record<string, number[]>
   groups?: Record<string, string[]>
+  icons?: Record<string, string>
 }
 
 const BRAND_HUE = 300
@@ -213,6 +214,32 @@ async function readRailFile(userHome: string): Promise<RailFile> {
   } catch {
     // No file yet: nothing is remembered.
     return {}
+  }
+}
+
+const ICON_TYPES: Record<string, string> = {
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+}
+const iconCache = new Map<string, { mtime: number; url: string }>()
+
+/** The configured icon file as a data URL (the page's CSP allows `data:` images); undefined when it cannot be read. */
+async function iconOf(userHome: string, configured: unknown) {
+  if (typeof configured !== 'string') return undefined
+  const path = configured.startsWith('~/') ? join(userHome, configured.slice(2)) : configured
+  const type = ICON_TYPES[extname(path).toLowerCase()]
+  if (!type) return undefined
+  try {
+    const { mtimeMs } = await stat(path)
+    const cached = iconCache.get(path)
+    if (cached?.mtime === mtimeMs) return cached.url
+    const url = `data:${type};base64,${(await readFile(path)).toString('base64')}`
+    iconCache.set(path, { mtime: mtimeMs, url })
+    return url
+  } catch {
+    // A missing icon file leaves the letters.
+    return undefined
   }
 }
 
@@ -321,6 +348,10 @@ export const actions = {
     ])
     const file = await readRailFile(host.userHome)
     const place = placement(file.groups)
+    const icon = async (folder: string) => {
+      const url = await iconOf(host.userHome, file.icons?.[folder])
+      return url ? { icon: url } : {}
+    }
     const remoteTiles = remote.map(async (r, i) => ({
       name: r.name,
       folder: r.name,
@@ -330,6 +361,7 @@ export const actions = {
       machine: r.machine,
       remote: r.machine,
       ...place(r.name, false),
+      ...(await icon(r.name)),
       ...(await details(r.url)),
     }))
     const seen = file.seen ?? {}
@@ -355,6 +387,7 @@ export const actions = {
           url,
           machine: here,
           ...place(basename(project.root ?? project.name), true),
+          ...(await icon(basename(project.root ?? project.name))),
           ...(port ? { tailnetPort: port } : {}),
           ...rest,
           ...(unseen === undefined ? {} : { unseen }),
