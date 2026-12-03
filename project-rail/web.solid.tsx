@@ -164,7 +164,7 @@ function SortToggle(props: { class?: string }) {
   return (
     <button
       aria-label={sortOn() ? 'Auto-sort on' : 'Auto-sort off'}
-      aria-pressed={sortOn()}
+      aria-pressed={sortOn() ? 'true' : 'false'}
       class={cn(
         'size-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
         props.class,
@@ -895,7 +895,8 @@ function Rail() {
   const sidebar = useRegionOpen('sidebar')
   const now = useNow(60_000)
   const leaving = useLeaving()
-  const order = useOrder(projects)
+  const home = () => projects().find((project) => project.home)
+  const order = useOrder(() => projects().filter((project) => !project.home))
   const groups = order.groups
   return (
     <Show when={projects().length >= 2 && (viewport() !== 'phone' || sidebar())}>
@@ -914,17 +915,36 @@ function Rail() {
         >
           <div class="flex w-full shrink-0 items-center gap-1">
             <a
+              aria-current={home()?.current ? 'page' : undefined}
               aria-label="Home"
-              class="flex min-w-0 flex-1 shrink-0 items-center gap-2.5 rounded-md text-muted-foreground transition-colors outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              href="/"
+              class={cn(
+                'flex min-w-0 flex-1 shrink-0 items-center gap-2.5 rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                home()?.current
+                  ? 'bg-accent text-foreground'
+                  : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+              )}
+              href={home() ? href(home()!) : '/'}
+              onClick={(event) => {
+                const project = home()
+                if (project) leaving.open(project)(event)
+              }}
             >
               <span
                 class={cn(
-                  'flex shrink-0 items-center justify-center',
+                  'relative flex shrink-0 items-center justify-center',
                   viewport() === 'phone' ? 'size-10' : 'size-8',
                 )}
               >
                 <HouseIcon class="size-4" />
+                <Show when={home()}>
+                  {(project) => (
+                    <Badge
+                      count={project().waiting}
+                      hint={waitingHint(project(), now())}
+                      stale={stale(project(), now())}
+                    />
+                  )}
+                </Show>
               </span>
               <span class="text-[12px] whitespace-nowrap">Home</span>
             </a>

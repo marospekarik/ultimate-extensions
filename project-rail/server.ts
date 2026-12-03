@@ -173,6 +173,7 @@ type RailFile = {
   inbox?: Record<string, number[]>
   groups?: Record<string, string[]>
   icons?: Record<string, string>
+  home?: string
 }
 
 const BRAND_HUE = 300
@@ -388,6 +389,7 @@ export const actions = {
           machine: here,
           ...place(basename(project.root ?? project.name), true),
           ...(await icon(basename(project.root ?? project.name))),
+          ...(file.home === basename(project.root ?? project.name) ? { home: true } : {}),
           ...(port ? { tailnetPort: port } : {}),
           ...rest,
           ...(unseen === undefined ? {} : { unseen }),

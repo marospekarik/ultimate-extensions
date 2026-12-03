@@ -33,6 +33,8 @@ export type RailProject = {
   shade?: number
   /** Data URL of its icon from `icons` in `project-rail.json`; absent without one. */
   icon?: string
+  /** It is the `home` project of `project-rail.json`: the Home icon opens it, and it gets no tile. */
+  home?: boolean
   /** Its HTTPS port on the tailnet, when it has one. */
   tailnetPort?: number
   /** Machine hosting it, for a project that runs elsewhere; `url` is then its own address. */
