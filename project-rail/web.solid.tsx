@@ -923,7 +923,7 @@ function Rail() {
                   ? 'bg-accent text-foreground'
                   : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
               )}
-              href={home() ? href(home()!) : '/'}
+              href={home() ? href(home()!, false) : '/'}
               onClick={(event) => {
                 const project = home()
                 if (project) leaving.open(project)(event)
