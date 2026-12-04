@@ -10,6 +10,7 @@ import { renderPdf } from "./pdf.ts";
 import {
   DAY,
   imageType,
+  isNested,
   isPdf,
   limits,
   MAX_BYTES,
@@ -23,6 +24,7 @@ import {
   deleteReport,
   history,
   keep,
+  nestedReport,
   promotedOf,
   readReport,
   reportFile,
@@ -289,7 +291,9 @@ async function fileBytes(host: Host, path: string) {
   const found = path.startsWith(REPORTS)
     ? image
       ? await reportImage(host, path)
-      : await reportFile(host, path)
+      : isNested(path)
+        ? await nestedReport(host, path)
+        : await reportFile(host, path)
     : image
       ? await trackedImage(host, path)
       : await repoFile(host, path);

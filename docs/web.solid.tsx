@@ -114,6 +114,7 @@ import {
   ARCHIVE,
   DAY,
   imageType,
+  isNested,
   isReport,
   limits,
   shownPath,
@@ -2037,6 +2038,7 @@ function Docs() {
       : undefined;
   });
   const kept = () => !!reportDoc()?.path.startsWith(ARCHIVE);
+  const nested = () => isNested(path() ?? "");
   const promoted = useAction(PromotedAction, {
     get path() {
       return report() ? (path() ?? "") : "";
@@ -2156,7 +2158,7 @@ function Docs() {
                   <Show when={ok()}>
                     {(current) => (
                       <>
-                        <Show when={!kept()}>
+                        <Show when={!kept() && !nested()}>
                           <Button
                             class={coarse}
                             onClick={() => startEditing()}
@@ -2167,7 +2169,7 @@ function Docs() {
                             <span class="max-md:sr-only">Edit</span>
                           </Button>
                         </Show>
-                        <Show when={report() && !kept()}>
+                        <Show when={report() && !kept() && !nested()}>
                           <Versions
                             onPick={startEditing}
                             path={current().path}
@@ -2212,7 +2214,7 @@ function Docs() {
                   {saving().busy ? "Saving…" : "Save"}
                 </Button>
               </Show>
-              <Show when={reportDoc() && !kept()}>
+              <Show when={reportDoc() && !kept() && !nested()}>
                 <Button
                   aria-label="Keep"
                   class={iconCoarse}
@@ -2227,7 +2229,7 @@ function Docs() {
                   <ArchiveIcon />
                 </Button>
               </Show>
-              <Show when={report() && ok() && !edit()}>
+              <Show when={report() && ok() && !edit() && !nested()}>
                 <Promote
                   onDone={async () => {
                     await promoted.refetch();
@@ -2287,7 +2289,7 @@ function Docs() {
                   <Share2Icon />
                 </Button>
               </Show>
-              <Show when={!edit() && exportable()}>
+              <Show when={!edit() && !nested() && exportable()}>
                 {(current) => (
                   <Delete
                     onDeleted={async (source) => {

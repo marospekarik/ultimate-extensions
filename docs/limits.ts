@@ -16,6 +16,9 @@ export const isPdf = (path: string) => path.toLowerCase().endsWith(".pdf");
 
 export const isReport = (path: string) => path.startsWith(REPORTS);
 
+export const isNested = (path: string) =>
+  isReport(path) && !/^\.reports\/(archive\/)?[^/]+$/.test(path);
+
 export const shownPath = (selected: string | null, paths: readonly string[]) =>
   selected ??
   paths.find((path) => path.toLowerCase() === "readme.md") ??

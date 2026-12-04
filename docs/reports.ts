@@ -16,6 +16,7 @@ import {
   ARCHIVE,
   DAY,
   HISTORY,
+  isNested,
   isPdf,
   KEEP_DAYS,
   MAX_BYTES,
@@ -94,10 +95,10 @@ export async function reportFile(host: Homes, path: string) {
   return { file, name: match[2], archived: Boolean(match[1]), stat };
 }
 
-export async function reportImage(host: Homes, path: string) {
+async function nestedFile(host: Homes, path: string, kind: string) {
   const rel = path.slice(REPORTS.length).split("/");
   if (rel.some((part) => !part || part.startsWith(".") || /[\\]/.test(part)))
-    throw new Error(`Not a report image: ${path}`);
+    throw new Error(`Not a report ${kind}: ${path}`);
   const dir = await realDir(host);
   if (!dir) return undefined;
   const file = join(dir, ...rel);
@@ -105,6 +106,15 @@ export async function reportImage(host: Homes, path: string) {
   if (!stat?.isFile() || !file.startsWith(dir + sep)) return undefined;
   if ((await realpath(file).catch(absent)) !== file) return undefined;
   return { file, stat };
+}
+
+export const reportImage = (host: Homes, path: string) =>
+  nestedFile(host, path, "image");
+
+export async function nestedReport(host: Homes, path: string) {
+  if (!reportName(path.split("/").pop()!))
+    throw new Error(`Not a report: ${path}`);
+  return nestedFile(host, path, "file");
 }
 
 export type Promoted = { path: string; url?: string; commit?: string; at: number };
@@ -116,6 +126,7 @@ export async function promotedOf(
   host: Homes,
   path: string,
 ): Promise<Promoted | null> {
+  if (isNested(path)) return null;
   const found = await reportFile(host, path);
   const dir = await realDir(host);
   if (!found || !dir) return null;
@@ -141,6 +152,11 @@ export async function markPromoted(
 }
 
 export async function readReport(host: Homes, requested: string): Promise<Doc> {
+  if (isNested(requested)) {
+    const found = await nestedReport(host, requested);
+    if (!found) return { status: "missing", path: requested };
+    return readFound(requested, found.file, found.stat);
+  }
   const archived = `${ARCHIVE}${requested.slice(REPORTS.length)}`;
   const moved = requested.startsWith(ARCHIVE) ? undefined : archived;
   const found =
@@ -148,21 +164,18 @@ export async function readReport(host: Homes, requested: string): Promise<Doc> {
     (moved ? await reportFile(host, moved) : undefined);
   const path = found?.archived ? `${ARCHIVE}${found.name}` : requested;
   if (!found) return { status: "missing", path };
-  if (isPdf(found.name))
-    return {
-      status: "pdf",
-      path,
-      size: found.stat.size,
-      modified: found.stat.mtimeMs,
-    };
-  if (found.stat.size > MAX_BYTES)
-    return { status: "tooLarge", path, size: found.stat.size };
-  return parsed(
-    path,
-    await readFile(found.file, "utf8"),
-    found.stat.size,
-    found.stat.mtimeMs,
-  );
+  return readFound(path, found.file, found.stat);
+}
+
+async function readFound(
+  path: string,
+  file: string,
+  stat: { size: number; mtimeMs: number },
+): Promise<Doc> {
+  if (isPdf(path))
+    return { status: "pdf", path, size: stat.size, modified: stat.mtimeMs };
+  if (stat.size > MAX_BYTES) return { status: "tooLarge", path, size: stat.size };
+  return parsed(path, await readFile(file, "utf8"), stat.size, stat.mtimeMs);
 }
 
 export async function keep(host: Homes, path: string) {
