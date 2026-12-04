@@ -14,30 +14,17 @@ const request = (id: string, state: SecretRequest['state'] = 'pending'): SecretR
   at: 1000,
 })
 
-test('own pending requests and other projects become Inbox items; settled ones and our own remote copy do not', () => {
-  const items = pendingItems(
-    [request('a'), request('b', 'saved'), request('c', 'cancelled')],
-    [
-      { project: 'forma.cam', current: true, requests: [request('a')] },
-      { project: 'life', current: false, requests: [request('x')] },
-    ],
-  )
-  assert.deepEqual(
-    items.map((item) => [item.key, item.project, item.remote]),
-    [
-      ['secret:a', 'forma.cam', false],
-      ['secret:life:x', 'life', true],
-    ],
-  )
+test('only this project’s pending requests become Inbox items', () => {
+  const items = pendingItems([request('a'), request('b', 'saved'), request('c', 'cancelled')])
+  assert.deepEqual(items.map((item) => item.id), ['a'])
 })
 
-test('a row carries names, purpose, project and age, and nothing else', () => {
-  const [item] = pendingItems([request('a')], undefined)
-  assert.deepEqual(rowOf(item!), {
+test('a row carries names, purpose and age, and nothing else', () => {
+  assert.deepEqual(rowOf(request('a')), {
     key: 'secret:a',
     at: 1000,
     tag: 'key',
     title: 'Needed for a',
-    gist: 'this project · API_KEY, API_SECRET',
+    gist: 'API_KEY, API_SECRET',
   })
 })

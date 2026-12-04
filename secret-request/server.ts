@@ -12,7 +12,6 @@ type Push = { title: string; body: string; tag: string; path: string; urgency: '
 type Host = {
   userHome: string
   harness(): Harness
-  projects(): Promise<{ name: string; current: boolean; running?: { url: string } }[]>
   /** The optional push extension's `PushApi`; undefined while push is off. */
   want(api: { name: string }): { notify(push: Push): Promise<void>; close(tag: string): Promise<void> } | undefined
 }
@@ -209,71 +208,11 @@ const requestArg = (args: unknown) => {
   return id
 }
 
-type Ctx = { host: Host; signal?: AbortSignal }
-
-/** Another running project on this machine, by name; undefined for this project itself. */
-async function otherProject(host: Host, args: unknown) {
-  const name = (args as { project?: unknown } | null)?.project
-  if (name === undefined) return undefined
-  if (typeof name !== 'string') throw new Error('project must be a project name')
-  const found = (await host.projects()).find((item) => item.name === name)
-  if (!found) throw new Error(`Unknown project ${name}`)
-  if (found.current) return undefined
-  if (!found.running) throw new Error(`${name} is not running; start it to answer its request`)
-  return { name, url: found.running.url }
-}
-
-/**
- * Calls this extension's action in another project's instance over loopback, the route `lib/remote.ts` uses for
- * cross-project reads: the target admits it by its own `Origin`, and runs it as a person's call.
- */
-async function remote(target: { name: string; url: string }, action: string, args: unknown, signal?: AbortSignal, ms = 30000) {
-  const response = await fetch(`${target.url}/api/extensions/secret-request/actions/${action}`, {
-    method: 'POST',
-    headers: { Origin: new URL(target.url).origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ args }),
-    signal: AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]),
-  }).catch(() => {
-    throw new Error(`${target.name} did not answer`)
-  })
-  const body = (await response.json().catch(() => ({}))) as { result?: unknown; error?: string }
-  if (!response.ok) throw new Error(`${target.name}: ${typeof body.error === 'string' ? body.error.slice(0, 300) : response.status}`)
-  return body.result
-}
-
-const pendingOf = async (host: Host) =>
-  ((await host.harness().snapshot(Requests, ROOT_CONVERSATION_ID, context))?.requests ?? []).filter((item) => item.state === 'pending')
+type Ctx = { host: Host }
 
 export const userActions = ['submit', 'cancel']
-export const pollActions = ['pending', 'all']
 export const actions = {
-  /** No arguments → this project's pending requests (names and paths, never values). */
-  async pending(_args: unknown, { host }: Ctx) {
-    return await pendingOf(host)
-  },
-  /** No arguments → every running project's pending requests, `{ project, current, requests }`; a project that doesn't answer is left out. */
-  async all(_args: unknown, { host, signal }: Ctx) {
-    const projects = (await host.projects()).filter((item) => item.current || item.running)
-    const answers = await Promise.all(
-      projects.map(async (item) => {
-        try {
-          const requests = item.current
-            ? await pendingOf(host)
-            : ((await remote({ name: item.name, url: item.running!.url }, 'pending', null, signal, 3000)) as SecretRequest[] | null)
-          return requests?.length ? [{ project: item.name, current: item.current, requests }] : []
-        } catch {
-          return []
-        }
-      }),
-    )
-    return answers.flat()
-  },
-  async submit(args: unknown, { host, signal }: Ctx) {
-    const other = await otherProject(host, args)
-    if (other) {
-      const { request, secrets } = args as { request?: unknown; secrets?: unknown }
-      return await remote(other, 'submit', { request, secrets }, signal)
-    }
+  async submit(args: unknown, { host }: Ctx) {
     const id = requestArg(args)
     const secrets = (args as { secrets?: unknown }).secrets
     if (!secrets || typeof secrets !== 'object' || Array.isArray(secrets)) throw new Error('Expected values')
@@ -295,9 +234,7 @@ export const actions = {
     })
     return counts
   },
-  async cancel(args: unknown, { host, signal }: Ctx) {
-    const other = await otherProject(host, args)
-    if (other) return await remote(other, 'cancel', { request: requestArg(args) }, signal)
+  async cancel(args: unknown, { host }: Ctx) {
     await settle(host, requestArg(args), (stored) => {
       stored.state = 'cancelled'
     })
