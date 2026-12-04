@@ -2158,7 +2158,7 @@ function Docs() {
                   <Show when={ok()}>
                     {(current) => (
                       <>
-                        <Show when={!kept() && !nested()}>
+                        <Show when={!kept()}>
                           <Button
                             class={coarse}
                             onClick={() => startEditing()}
@@ -2169,7 +2169,7 @@ function Docs() {
                             <span class="max-md:sr-only">Edit</span>
                           </Button>
                         </Show>
-                        <Show when={report() && !kept() && !nested()}>
+                        <Show when={report() && !kept()}>
                           <Versions
                             onPick={startEditing}
                             path={current().path}

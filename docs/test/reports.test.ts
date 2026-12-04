@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readReport } from "../reports.ts";
+import { hashOf } from "../doc.ts";
+import { history, readReport, version, writeReport } from "../reports.ts";
 
 async function homes() {
   const userHome = await mkdtemp(join(tmpdir(), "docs-reports-"));
@@ -11,6 +12,8 @@ async function homes() {
   const dir = join(userHome, ".ultimate", "reports", "hub-1");
   await mkdir(join(dir, "2026-12-04-cv"), { recursive: true });
   await writeFile(join(dir, "2026-12-04-cv", "letter.md"), "# Letter\n");
+  await mkdir(join(dir, "2026-12-05-cv"), { recursive: true });
+  await writeFile(join(dir, "2026-12-05-cv", "letter.md"), "# Other\n");
   await writeFile(join(userHome, ".ultimate", "secret.md"), "# Secret\n");
   return host;
 }
@@ -29,4 +32,33 @@ test("a path out of the reports folder is refused", async () => {
     /Not a report/,
   );
   await assert.rejects(readReport(host, ".reports/.history/x.md"), /Not a report/);
+});
+
+test("editing a nested Markdown file saves it and keeps the earlier version", async () => {
+  const host = await homes();
+  const path = ".reports/2026-12-04-cv/letter.md";
+  await writeReport(host, path, "# Letter v2\n", hashOf("# Letter\n"));
+  const doc = await readReport(host, path);
+  assert.equal(doc.status === "ok" && doc.body, "# Letter v2\n");
+  const versions = await history(host, path);
+  assert.equal(versions.length, 1);
+  assert.deepEqual(await version(host, path, versions[0].id), {
+    text: "# Letter\n",
+  });
+  assert.deepEqual(await history(host, ".reports/2026-12-05-cv/letter.md"), []);
+});
+
+test("a write out of the reports folder is refused", async () => {
+  const host = await homes();
+  const secret = join(host.userHome, ".ultimate", "secret.md");
+  for (const path of [
+    ".reports/../secret.md",
+    ".reports/2026-12-04-cv/../../secret.md",
+    ".reports/.history/x.md",
+  ])
+    await assert.rejects(
+      writeReport(host, path, "# Owned\n", hashOf("# Secret\n")),
+      /Not a report/,
+    );
+  assert.equal(await readFile(secret, "utf8"), "# Secret\n");
 });

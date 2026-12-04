@@ -117,6 +117,13 @@ export async function nestedReport(host: Homes, path: string) {
   return nestedFile(host, path, "file");
 }
 
+async function editable(host: Homes, path: string) {
+  if (!isNested(path)) return reportFile(host, path);
+  const found = await nestedReport(host, path);
+  const name = path.slice(REPORTS.length);
+  return found && { ...found, name, archived: false };
+}
+
 export type Promoted = { path: string; url?: string; commit?: string; at: number };
 
 const promotedFile = (dir: string, name: string) =>
@@ -228,8 +235,10 @@ export async function sweep(host: Homes, now: number) {
   return { deleted };
 }
 
-const historyDir = (dir: string, name: string) =>
-  join(dir, ".history", name.replace(/\.md$/i, ""));
+const historyDir = (dir: string, key: string) =>
+  key.includes("/")
+    ? join(dir, ".history", ".folders", ...key.replace(/\.md$/i, "").split("/"))
+    : join(dir, ".history", key.replace(/\.md$/i, ""));
 
 const versionId = /^[0-9TZ]+(?:-[0-9TZ]+)*-[0-9a-f]{4}\.md$/;
 
@@ -288,7 +297,7 @@ export async function writeReport(
   text: unknown,
   base: unknown,
 ) {
-  const found = await reportFile(host, path);
+  const found = await editable(host, path);
   if (!found) throw new Error(`No report ${path}`);
   if (found.archived) throw new Error("Kept reports are read-only");
   if (isPdf(found.name)) throw new Error("PDFs are not editable");
@@ -308,7 +317,7 @@ export async function writeReport(
 }
 
 export async function history(host: Homes, path: string): Promise<Version[]> {
-  const found = await reportFile(host, path);
+  const found = await editable(host, path);
   const dir = await realDir(host);
   if (!found || !dir) return [];
   const target = await confinedHistory(dir, found.name);
@@ -331,7 +340,7 @@ export async function history(host: Homes, path: string): Promise<Version[]> {
 export async function version(host: Homes, path: string, id: unknown) {
   if (typeof id !== "string" || !versionId.test(id))
     throw new Error("Not a version");
-  const found = await reportFile(host, path);
+  const found = await editable(host, path);
   const dir = await realDir(host);
   if (!found || !dir) throw new Error(`No report ${path}`);
   const file = join(await confinedHistory(dir, found.name), id);
