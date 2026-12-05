@@ -1,4 +1,4 @@
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { defineExtension } from '@earendil-works/pi-durable'
 import { basename, extname, join } from 'node:path'
@@ -212,10 +212,19 @@ function placement(config: unknown) {
 async function readRailFile(userHome: string): Promise<RailFile> {
   try {
     return JSON.parse(await readFile(join(userHome, '.ultimate/project-rail.json'), 'utf8'))
-  } catch {
-    // No file yet: nothing is remembered.
-    return {}
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw new Error(
+      `project-rail.json is unreadable, so nothing was written: ${(error as Error).message}`,
+    )
   }
+}
+
+async function writeRailFile(userHome: string, file: RailFile) {
+  const path = join(userHome, '.ultimate/project-rail.json')
+  const temp = `${path}.${process.pid}.tmp`
+  await writeFile(temp, `${JSON.stringify(file, null, 2)}\n`)
+  await rename(temp, path)
 }
 
 const ICON_TYPES: Record<string, string> = {
@@ -321,10 +330,7 @@ export const actions = {
     const inbox = file.inbox ?? {}
     if (inbox[key]?.includes(message)) return null
     inbox[key] = [...(inbox[key] ?? []), message]
-    await writeFile(
-      join(host.userHome, '.ultimate/project-rail.json'),
-      `${JSON.stringify({ ...file, inbox }, null, 2)}\n`,
-    )
+    await writeRailFile(host.userHome, { ...file, inbox })
     return null
   },
 
@@ -402,10 +408,7 @@ export const actions = {
       }),
     ])
     if (JSON.stringify({ seen, inbox }) !== before)
-      await writeFile(
-        join(host.userHome, '.ultimate/project-rail.json'),
-        `${JSON.stringify({ ...file, seen, inbox }, null, 2)}\n`,
-      )
+      await writeRailFile(host.userHome, { ...file, seen, inbox })
     return tiles
   },
 }
