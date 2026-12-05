@@ -14,6 +14,7 @@ changes Ultimate itself.
 | [restart-projects](restart-projects) | Restarts every other running Ultimate project on this machine, one at a time.                      |
 | [subscriptions](subscriptions)    | Claude, Ollama Cloud and Codex subscription usage in the Agent sidebar's Plans block.              |
 | [waiting-on-you](waiting-on-you) | Inbox rows for MCP servers that need a sign-in or a key, and this project's to-dos for you. |
+| [sync](sync) | Git sync chip: the checkout against its upstream; pull, push, open a PR. |
 | [theme-sync](theme-sync)          | Light/dark theme shared by every Ultimate project on this machine, switched live.                  |
 
 Each extension's README lists what it needs and its settings. `pull-requests` needs the `gh` CLI logged in;
