@@ -80,3 +80,36 @@ test("a report lists the Markdown and PDF files of its own folder only", async (
     ".reports/2026-12-04-cv/signed.pdf",
   ]);
 });
+
+test("autosaves in one edit session keep one earlier version, a new session adds one", async () => {
+  const host = await homes();
+  const path = ".reports/2026-12-04-cv/letter.md";
+  let base = hashOf("# Letter\n");
+  for (const text of ["# A\n", "# AB\n", "# ABC\n"])
+    base = (await writeReport(host, path, text, base, "one")).hash;
+  const versions = await history(host, path);
+  assert.equal(versions.length, 1);
+  assert.deepEqual(await version(host, path, versions[0].id), { text: "# Letter\n" });
+  base = (await writeReport(host, path, "# Next\n", base, "two")).hash;
+  assert.equal((await history(host, path)).length, 2);
+});
+
+test("Cancel puts back the text from the start of the session without a new version", async () => {
+  const host = await homes();
+  const path = ".reports/2026-12-04-cv/letter.md";
+  let base = hashOf("# Letter\n");
+  base = (await writeReport(host, path, "# Draft\n", base, "one")).hash;
+  await writeReport(host, path, "# Letter\n", base, "one");
+  const doc = await readReport(host, path);
+  assert.equal(doc.status === "ok" && doc.body, "# Letter\n");
+  assert.equal((await history(host, path)).length, 1);
+});
+
+test("an autosave refuses a file an agent changed", async () => {
+  const host = await homes();
+  const path = ".reports/2026-12-04-cv/letter.md";
+  await assert.rejects(
+    writeReport(host, path, "# Mine\n", hashOf("# Old\n"), "one"),
+    /changed since you opened it/,
+  );
+});

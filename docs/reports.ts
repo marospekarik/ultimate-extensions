@@ -301,11 +301,14 @@ async function snapshotDir(host: Homes, name: string) {
   return target;
 }
 
+const stored = new Map<string, string>();
+
 export async function writeReport(
   host: Homes,
   path: string,
   text: unknown,
   base: unknown,
+  session?: unknown,
 ) {
   const found = await editable(host, path);
   if (!found) throw new Error(`No report ${path}`);
@@ -314,14 +317,19 @@ export async function writeReport(
   const current = await readFile(found.file, "utf8");
   const next = checkSave(text, base, current);
   if (next === current) return { hash: hashOf(current) };
-  const target = await snapshotDir(host, found.name);
-  const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 4)}.md`;
-  await writeAtomically(join(target, id), current, 0o644);
-  const old = (await readdir(target))
-    .filter((n) => versionId.test(n))
-    .toSorted();
-  for (const name of old.slice(0, Math.max(0, old.length - HISTORY)))
-    await unlink(join(target, name));
+  const key = `${found.archived}:${found.name}`;
+  const again = typeof session === "string" && stored.get(key) === session;
+  if (!again) {
+    const target = await snapshotDir(host, found.name);
+    const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 4)}.md`;
+    await writeAtomically(join(target, id), current, 0o644);
+    const old = (await readdir(target))
+      .filter((n) => versionId.test(n))
+      .toSorted();
+    for (const name of old.slice(0, Math.max(0, old.length - HISTORY)))
+      await unlink(join(target, name));
+    if (typeof session === "string") stored.set(key, session);
+  }
   await writeAtomically(found.file, next, found.stat.mode);
   return { hash: hashOf(next) };
 }

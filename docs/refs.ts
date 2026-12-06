@@ -90,7 +90,7 @@ export type Version = { id: string; at: number; size: number };
 
 /** User only: `{ path, text, base }` → replaces a doc's text when its current hash is still `base`; returns the new hash. */
 export const WriteAction = actionRef<
-  { path: string; text: string; base: string },
+  { path: string; text: string; base: string; session?: string },
   { hash: string }
 >("docs", "write");
 /** `{ path }` of a report → its earlier versions, newest first (the last 20 saves). */

@@ -104,3 +104,36 @@ export function normalize(text: string) {
   const source = parseSource(text);
   return joinSource({ lead: source.lead, blocks: tidy(source.blocks) });
 }
+
+const lineMarks = /^(?:[ \t]*(?:[-*+]|\d+[.)])[ \t]+|[ \t]*#{1,6}[ \t]+|[ \t]*>[ \t]?)+/;
+
+/**
+ * Where a click lands in a block's Markdown source. `offset` counts characters of the block's
+ * rendered text. Rendered characters are matched in order against the source, so marks (`**`,
+ * `[`, `](url)`, `#`, `-`) are skipped. When a rendered character is not in the source (an
+ * entity, a smart quote), the result moves to the end of the word it lands in.
+ */
+export function sourceOffset(source: string, rendered: string, offset: number) {
+  const marks = new Uint8Array(source.length);
+  let lineStart = 0;
+  for (const line of source.split("\n")) {
+    const found = lineMarks.exec(line);
+    if (found) marks.fill(1, lineStart, lineStart + found[0].length);
+    if (/^ {0,3}(?:`{3,}|~{3,})/.test(line)) marks.fill(1, lineStart, lineStart + line.length);
+    lineStart += line.length + 1;
+  }
+  for (const found of source.matchAll(/!\[[^\]]*\]\([^)]*\)|\]\([^)]*\)|\]\[[^\]]*\]/g))
+    marks.fill(1, found.index, found.index + found[0].length);
+  const wanted = rendered.slice(0, Math.max(0, offset)).replace(/\s/g, "");
+  let at = 0;
+  let unsure = false;
+  if (wanted === "") while (at < source.length && marks[at]) at++;
+  for (const char of wanted) {
+    let next = at;
+    while (next < source.length && (marks[next] || source[next] !== char)) next++;
+    if (next < source.length) at = next + 1;
+    else unsure = true;
+  }
+  if (unsure) while (at < source.length && !/\s/.test(source[at])) at++;
+  return Math.min(at, source.length);
+}

@@ -34,6 +34,7 @@ import {
   onSettled,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Markdown } from "@/components/markdown/markdown.solid.tsx";
@@ -1790,6 +1791,9 @@ type Editing = {
   base: string;
   prefix: string;
   note?: string;
+  session: string;
+  original: string;
+  saved: boolean;
 };
 
 type Status = { busy?: boolean; error?: string };
@@ -1900,6 +1904,7 @@ function Docs() {
       setSaving({ error: "This doc's frontmatter can't be edited here." });
       return;
     }
+    halted = false;
     setSaving({});
     setEditing({
       path: current.path,
@@ -1907,23 +1912,104 @@ function Docs() {
       base: current.hash,
       prefix,
       note: text === undefined ? undefined : "restored",
+      session: crypto.randomUUID(),
+      original: current.text,
+      saved: false,
     });
   };
   const stopEditing = () => {
+    clearAutosave();
     setEditing(null);
     setSaving({});
+    setQuiet("");
+  };
+  const [quiet, setQuiet] = createSignal<"" | "saving" | "saved">("");
+  let queue: Promise<unknown> = Promise.resolve();
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  let longest: ReturnType<typeof setTimeout> | undefined;
+  let halted = false;
+  const clearAutosave = () => {
+    clearTimeout(idle);
+    clearTimeout(longest);
+    idle = longest = undefined;
+  };
+  const writeNow = (text: string) => {
+    const run = queue.then(async () => {
+      const current = ok();
+      const target = edit();
+      if (!target || !current) return;
+      const { hash } = await api.action(WriteAction, {
+        path: current.path,
+        text,
+        base: target.base,
+        session: target.session,
+      });
+      setEditing((previous) =>
+        previous ? { ...previous, base: hash, saved: true } : previous,
+      );
+    });
+    queue = run.catch(() => undefined);
+    return run;
+  };
+  const autosave = async () => {
+    clearAutosave();
+    const target = edit();
+    if (!target || halted) return;
+    const text = target.prefix + target.draft;
+    if (!target.saved && text === target.original) return;
+    setQuiet("saving");
+    try {
+      await writeNow(text);
+      setQuiet("saved");
+    } catch (error) {
+      halted = true;
+      setQuiet("");
+      setSaving({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  const [lastDraft, setLastDraft] = createSignal<string | undefined>();
+  createEffect(
+    () => edit()?.draft,
+    (draft) => {
+      const previous = untrack(lastDraft);
+      setLastDraft(draft);
+      if (draft === undefined || previous === undefined || previous === draft)
+        return;
+      clearTimeout(idle);
+      idle = setTimeout(() => void autosave(), 3000);
+      longest ??= setTimeout(() => void autosave(), 5000);
+      if (quiet() === "saved") setQuiet("");
+    },
+  );
+  const cancel = async () => {
+    const target = edit();
+    clearAutosave();
+    if (target?.saved) {
+      setSaving({ busy: true });
+      try {
+        await writeNow(target.original);
+        await doc.refetch();
+        await reports.refetch();
+      } catch (error) {
+        setSaving({
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+    }
+    stopEditing();
   };
   const save = async () => {
     const current = ok();
     const target = edit();
     if (!target || !current) return;
+    clearAutosave();
+    halted = false;
     setSaving({ busy: true });
     try {
-      await api.action(WriteAction, {
-        path: current.path,
-        text: target.prefix + target.draft,
-        base: target.base,
-      });
+      await writeNow(target.prefix + target.draft);
       await doc.refetch();
       await reports.refetch();
       stopEditing();
@@ -2162,6 +2248,14 @@ function Docs() {
                   </Button>
                 )}
               </Show>
+              <Show when={edit() && quiet()}>
+                <span
+                  aria-live="off"
+                  class="text-muted-foreground/70 shrink-0 px-1 font-mono text-[11.5px]"
+                >
+                  {quiet() === "saving" ? "Saving…" : "Saved"}
+                </span>
+              </Show>
               <Show
                 when={edit()}
                 fallback={
@@ -2207,7 +2301,7 @@ function Docs() {
                   aria-label="Cancel editing"
                   class={coarse}
                   disabled={saving().busy}
-                  onClick={stopEditing}
+                  onClick={() => void cancel()}
                   size="xs"
                   variant="ghost"
                 >
@@ -2391,6 +2485,7 @@ function Docs() {
               <For each={ok() && editKey() ? [editKey()!] : []}>
                 {() => (
                   <Editor
+                    onLeave={() => void autosave()}
                     onSave={() => void save()}
                     onText={(next) =>
                       setEditing((previous) =>

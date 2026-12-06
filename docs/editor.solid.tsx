@@ -16,6 +16,7 @@ import {
   continueList,
   joinSource,
   kindOf,
+  sourceOffset,
   parseSource,
   spans,
 } from "./blocks.ts";
@@ -41,7 +42,21 @@ const spanClass = {
   code: "bg-muted rounded-sm",
 } as const;
 
-type Caret = "start" | "end";
+type Caret = "start" | "end" | number;
+
+function clickedText(root: HTMLElement, x: number, y: number) {
+  const doc = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  const range = doc.caretRangeFromPoint?.(x, y);
+  const hit = doc.caretPositionFromPoint?.(x, y) ?? (range && { offsetNode: range.startContainer, offset: range.startOffset });
+  if (!hit || !root.contains(hit.offsetNode)) return undefined;
+  const before = document.createRange();
+  before.selectNodeContents(root);
+  before.setEnd(hit.offsetNode, hit.offset);
+  return before.toString().length;
+}
 
 function Mirror(props: { text: string; kind: Kind }) {
   return (
@@ -91,7 +106,12 @@ function BlockEditor(props: {
     (caret) => {
       if (!area) return;
       area.focus({ preventScroll: true });
-      const at = caret === "start" ? 0 : area.value.length;
+      const at =
+        typeof caret === "number"
+          ? Math.min(caret, area.value.length)
+          : caret === "start"
+            ? 0
+            : area.value.length;
       area.setSelectionRange(at, at);
       area.scrollIntoView({ block: "nearest" });
     },
@@ -135,6 +155,7 @@ export function Editor(props: {
   text: string;
   onText: (text: string) => void;
   onSave: () => void;
+  onLeave: () => void;
 }) {
   const [source, setSource] = createSignal<Source>(parseSource(untrack(() => props.text)));
   const [active, setActive] = createSignal<{
@@ -280,6 +301,7 @@ export function Editor(props: {
   const leave = (index: number) => {
     setSelection((current) => (current?.index === index ? null : current));
     setActive((current) => (current?.index === index ? null : current));
+    props.onLeave();
     if (
       source().blocks[index]?.text.trim() === "" &&
       source().blocks.length > 1
@@ -311,7 +333,14 @@ export function Editor(props: {
                 class="hover:bg-muted/30 -mx-2 cursor-text rounded-md px-2 py-0.5"
                 onClick={(event) => {
                   if ((event.target as HTMLElement).closest("a")) return;
-                  open(index);
+                  const rendered = event.currentTarget.querySelector<HTMLElement>(".markdown") ?? event.currentTarget;
+                  const offset = clickedText(rendered, event.clientX, event.clientY);
+                  open(
+                    index,
+                    offset === undefined
+                      ? "end"
+                      : sourceOffset(block().text, rendered.textContent ?? "", offset),
+                  );
                 }}
               >
                 <Markdown

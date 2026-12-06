@@ -485,11 +485,15 @@ export const actions = {
     imageBytes(host, pathOf(args), (args as { modified?: unknown }).modified),
   keep: (args: unknown, { host }: Ctx) => keep(host, pathOf(args)),
   write: (args: unknown, { host }: Ctx) => {
-    const { text, base } = args as { text?: unknown; base?: unknown };
+    const { text, base, session } = args as {
+      text?: unknown;
+      base?: unknown;
+      session?: unknown;
+    };
     const path = pathOf(args);
     if (isPdf(path)) throw new Error("PDFs are not editable");
     return path.startsWith(REPORTS)
-      ? writeReport(host, path, text, base)
+      ? writeReport(host, path, text, base, session)
       : writeDoc(host, path, text, base);
   },
   history: (args: unknown, { host }: Ctx) => history(host, pathOf(args)),
