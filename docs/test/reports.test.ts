@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { hashOf } from "../doc.ts";
-import { history, readReport, version, writeReport } from "../reports.ts";
+import { history, readReport, reports, version, writeReport } from "../reports.ts";
 
 async function homes() {
   const userHome = await mkdtemp(join(tmpdir(), "docs-reports-"));
@@ -61,4 +61,22 @@ test("a write out of the reports folder is refused", async () => {
       /Not a report/,
     );
   assert.equal(await readFile(secret, "utf8"), "# Secret\n");
+});
+
+test("a report lists the Markdown and PDF files of its own folder only", async () => {
+  const host = await homes();
+  const dir = join(host.userHome, ".ultimate", "reports", "hub-1");
+  await writeFile(join(dir, "2026-12-04-cv.md"), "# CV\n");
+  const own = join(dir, "2026-12-04-cv");
+  await writeFile(join(own, "signed.pdf"), "%PDF");
+  await writeFile(join(own, "page.html"), "<p>");
+  await writeFile(join(own, ".hidden.md"), "# H\n");
+  await mkdir(join(own, "fonts"));
+  await writeFile(join(own, "fonts", "deep.md"), "# Deep\n");
+  const listed = (await reports(host)).reports;
+  assert.deepEqual(listed.map((report) => report.path), [".reports/2026-12-04-cv.md"]);
+  assert.deepEqual(listed[0].nested, [
+    ".reports/2026-12-04-cv/letter.md",
+    ".reports/2026-12-04-cv/signed.pdf",
+  ]);
 });

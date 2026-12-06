@@ -517,7 +517,13 @@ function Files(props: {
     path.toLowerCase().includes(needle()) ||
     (props.titles[path]?.toLowerCase().includes(needle()) ?? false);
   const shownReports = createMemo(() =>
-    props.reports.filter((report) => matches(report.path)),
+    props.reports.flatMap((report) => {
+      const nested = (report.nested ?? []).filter(matches);
+      if (!matches(report.path) && nested.length === 0) return [];
+      return [
+        matches(report.path) ? report : { ...report, nested },
+      ];
+    }),
   );
   const shownPaths = createMemo(() => props.paths.filter(matches));
   return (
@@ -1808,7 +1814,11 @@ function Docs() {
   const titles = useAction(TitlesAction, null, {
     on: () => ({
       paths: paths(),
-      reports: reportList().map((report) => [report.path, report.modified]),
+      reports: reportList().map((report) => [
+        report.path,
+        report.modified,
+        report.nested,
+      ]),
       modified: (() => {
         const current = data();
         return current?.status === "ok" ? current.modified : undefined;

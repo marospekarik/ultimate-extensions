@@ -45,6 +45,8 @@ export type Report = {
   archived: boolean;
   /** When the daily sweep deletes it (not for kept reports). */
   expires?: number;
+  /** The `.md` and `.pdf` files in the report's own folder, one level deep, sorted by name. */
+  nested?: string[];
 };
 
 /** No arguments → every git-tracked Markdown file the viewer may show, as repo-relative paths, sorted. */

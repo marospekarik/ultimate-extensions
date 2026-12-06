@@ -202,10 +202,15 @@ async function titles(host: Host): Promise<Record<string, string>> {
     .map((path) => ({ path, file: join(root, path) }));
   const found = await Promise.all(
     (await reports(host)).reports
-      .filter((report) => !isPdf(report.path))
-      .map(async (report) => ({
-        path: report.path,
-        file: (await reportFile(host, report.path))?.file,
+      .flatMap((report) => [report.path, ...(report.nested ?? [])])
+      .filter((path) => !isPdf(path))
+      .map(async (path) => ({
+        path,
+        file: (
+          await (isNested(path)
+            ? nestedReport(host, path)
+            : reportFile(host, path))
+        )?.file,
       })),
   );
   const result: Record<string, string> = {};

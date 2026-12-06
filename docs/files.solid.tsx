@@ -164,7 +164,22 @@ export function Reports(props: {
           </Show>
         </h3>
         <For each={shown()} keyed={(report) => report.path}>
-          {row}
+          {(report) => (
+            <>
+              {row(report)}
+              <For each={report().nested} keyed={(path) => path}>
+                {(path) => (
+                  <FileButton
+                    depth={1}
+                    label={props.titles[path()] ?? fileFallback(path())}
+                    onSelect={props.onSelect}
+                    path={path()}
+                    selected={path() === props.selected}
+                  />
+                )}
+              </For>
+            </>
+          )}
         </For>
         <Show when={props.reports.length === 0}>
           <p class="text-muted-foreground/60 truncate px-3 py-1 font-mono text-[11px]">
@@ -397,6 +412,13 @@ export function JumpDialog(props: {
       title: props.titles[report.path] ?? reportFallback(report.path),
       where: report.archived ? "report · kept" : "report",
     })),
+    ...props.reports.flatMap((report) =>
+      (report.nested ?? []).map((path) => ({
+        path,
+        title: props.titles[path] ?? fileFallback(path),
+        where: path,
+      })),
+    ),
     ...props.paths.map((path) => ({
       path,
       title: props.titles[path] ?? docName(path),

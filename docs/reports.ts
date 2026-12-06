@@ -63,13 +63,23 @@ export async function reports(
   const folder = `~${reportsDir(host).slice(host.userHome.length)}/`;
   const dir = await realDir(host);
   if (!dir) return { folder, reports: [] };
-  const fresh = (await reportFiles(dir)).map((file) => ({
-    path: `${REPORTS}${file.name}`,
-    size: file.size,
-    modified: file.modified,
-    archived: false,
-    expires: file.modified + KEEP_DAYS * DAY,
-  }));
+  const fresh = await Promise.all(
+    (await reportFiles(dir)).map(async (file) => {
+      const own = /\.md$/i.test(file.name)
+        ? await reportFiles(join(dir, file.name.replace(/\.md$/i, "")))
+        : [];
+      return {
+        path: `${REPORTS}${file.name}`,
+        size: file.size,
+        modified: file.modified,
+        archived: false,
+        expires: file.modified + KEEP_DAYS * DAY,
+        nested: own
+          .map(({ name }) => `${REPORTS}${file.name.replace(/\.md$/i, "")}/${name}`)
+          .toSorted(),
+      };
+    }),
+  );
   const kept = (await reportFiles(join(dir, "archive"))).map((file) => ({
     path: `${ARCHIVE}${file.name}`,
     size: file.size,
