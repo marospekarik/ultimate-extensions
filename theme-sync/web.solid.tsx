@@ -54,4 +54,4 @@ function ThemeSync() {
   return null
 }
 
-export default defineWebExtension({ slots: { 'titlebar.right': [ThemeSync] } })
+export default defineWebExtension({ slots: { overlay: [ThemeSync] } })
