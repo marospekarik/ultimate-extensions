@@ -2298,24 +2298,25 @@ function Docs() {
                 }
               >
                 <Button
-                  aria-label="Cancel editing"
+                  aria-label="Revert editing"
                   class={coarse}
                   disabled={saving().busy}
                   onClick={() => void cancel()}
                   size="xs"
+                  title="Put back the text from before you started editing"
                   variant="ghost"
                 >
-                  Cancel
+                  Revert
                 </Button>
                 <Button
-                  aria-label="Save"
+                  aria-label="Done"
                   class={coarse}
                   disabled={saving().busy}
                   onClick={() => void save()}
                   size="xs"
                 >
                   <CheckIcon />
-                  {saving().busy ? "Saving…" : "Save"}
+                  {saving().busy ? "Saving…" : "Done"}
                 </Button>
               </Show>
               <Show when={reportDoc() && !kept() && !nested()}>
