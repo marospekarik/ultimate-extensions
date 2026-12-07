@@ -55,6 +55,9 @@ async function activeRuns(host: Host): Promise<Run[]> {
 function closedRuns(database: string): Run[] {
   const db = new DatabaseSync(database, { readOnly: true })
   try {
+    const schema = Number(
+      db.prepare('SELECT max(version) AS version FROM durable_schema').get()?.version,
+    )
     const latest = (kind: string) => {
       const values = new Map<number, Record<string, unknown>>()
       for (const row of db
@@ -63,7 +66,7 @@ function closedRuns(database: string): Run[] {
            WHERE d.kind = ? AND d.scope_kind = 'conversation' AND d.family = 0 AND d.retired_at IS NULL
            ORDER BY d.owner_id, d.created_at, r.seq`,
         )
-        .iterate(JSON.stringify(kind))) {
+        .iterate(schema >= 3 ? kind : JSON.stringify(kind))) {
         const owner = Number(row.owner)
         const content = JSON.parse(String(row.content))
         values.set(owner, row.kind === 'base' ? content : apply(values.get(owner) ?? {}, content))
