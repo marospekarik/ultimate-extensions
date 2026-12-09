@@ -1,0 +1,66 @@
+widget "ultimate" {
+  meta { owl: 12; description: "What waits on you in Ultimate, a quick note, busy branches and plan usage" }
+  page: 1
+  order: 5
+  size: 6x6
+  minSize: 6x4
+
+  // The tailnet host of the main Ultimate; each project has its own port.
+  let host = "https://kiddoollama.tail3cfa30.ts.net"
+
+  state s = null
+  state target = "ultimate" persist
+  state sent = ""
+  every 1m { s = post(host + ":4748/api/extensions/phone-widget/actions/summary", {args: null}, {Origin: host + ":4748"}) }
+  let d = s.out.result
+  let me = (d.projects ?? []).find(p => p.name == target) ?? (d.projects ?? [])[0]
+
+  source now = clock every 30s
+
+  onTap: s = post(host + ":4748/api/extensions/phone-widget/actions/summary", {args: null}, {Origin: host + ":4748"})
+
+  Column {
+    padding: 12
+    gap: 6
+    Row {
+      Text { text: d.count == null ? "…" : "${d.count} waiting"; style: title; color: d.count > 0 ? accent : foreground; weight: 1 }
+      Text { text: "${d.busyCount ?? 0} busy"; style: muted }
+    }
+    for w in (d.waiting ?? []).take(4) {
+      Row {
+        onTap: url("${host}:${w.port ?? 4748}${w.path}")
+        Text { text: w.project; style: muted; maxLines: 1; width: 70 }
+        Text { text: w.title; maxLines: 1; weight: 1 }
+        Text { text: fmtAgo(w.at / 1000, now); style: muted }
+      }
+    }
+    if d.landed != null {
+      Text {
+        text: "#${d.landed.conversation} · ${d.landed.title} · ${d.landed.sha}"
+        style: small; color: muted; maxLines: 1
+        onTap: url("${host}:${d.landed.port ?? 4748}${d.landed.path}")
+      }
+    }
+    for b in (d.busy ?? []).take(2) {
+      Text { text: "● ${b.title}"; style: small; maxLines: 1; onTap: url("${host}:${b.port ?? 4748}${b.path}") }
+    }
+    Spacer { weight: 1 }
+    Row {
+      Text { text: "Claude wk ${d.claudeWeek ?? "…"}%"; style: small; weight: 1; color: d.claudeWeek > 85 ? red : foreground }
+      Text { text: "agy wk ${d.agyWeek ?? "…"}%"; style: small; color: muted }
+    }
+    Flow {
+      for p in (d.projects ?? []).take(6) {
+        Text { text: p.name; style: small; padding: [6, 2]; radius: 6; color: p.name == target ? accent : muted; onTap: target = p.name }
+      }
+    }
+    Input {
+      placeholder: sent != "" ? sent : "note to ${target}…"
+      clear: true
+      onSubmit: {
+        post("${host}:${me.port ?? 4748}/api/conversations/${me.ultimate}/submit", {text: value}, {Origin: "${host}:${me.port ?? 4748}"})
+        sent = "sent to ${target}"
+      }
+    }
+  }
+}
