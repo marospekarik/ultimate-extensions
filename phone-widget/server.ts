@@ -9,7 +9,7 @@ type Host = {
 }
 type Message = { id: number; from: number | 'user'; to: unknown; reply: boolean; state: string; text: string; at: number; questions?: { text: string }[] }
 type Todo = { text: string; owner: string; at: number; done?: number }
-type Conversation = { id: number; title?: string; label?: string; busy?: boolean; concluded?: boolean }
+type Conversation = { id: number; inputAt?: number; title?: string; label?: string; busy?: boolean; concluded?: boolean }
 type Landed = { outcome: string; sha?: string; at: string; conversationId?: string; subject?: { title?: string }; tip: string }
 
 const TIMEOUT = 3000
@@ -47,7 +47,7 @@ async function one(name: string, url: string, port: number | undefined) {
     read<{ results: Record<string, Landed> }>(url, 'doc', 'ultimate.workspaces', 1),
   ])
   const waiting = board.messages
-    .filter((m) => m.to === 'user' && m.reply && (m.state === 'sent' || m.state === 'delivered'))
+    .filter((m) => m.to === 'user' && m.reply && m.state === 'delivered')
     .map((m) => ({
       kind: 'question',
       project: name,
@@ -69,7 +69,7 @@ async function one(name: string, url: string, port: number | undefined) {
     project: { name, port, ultimate: standing?.ultimate },
     waiting,
     busy,
-    landed: landed && { project: name, port, path: `/?conversation=${landed.conversationId}`, title: landed.subject?.title ?? '', sha: landed.sha?.slice(0, 7), at: Number(landed.at) },
+    landed: landed && { project: name, port, conversation: Number(landed.conversationId), path: `/?conversation=${landed.conversationId}`, title: landed.subject?.title ?? '', sha: landed.sha?.slice(0, 7), at: conversations.find((c) => c.id === Number(landed.conversationId))?.inputAt ?? 0 },
   }
 }
 
@@ -100,6 +100,7 @@ export const actions = {
       waiting: waiting.slice(0, 5),
       busy: parts.flatMap((p) => p.busy).slice(0, 5),
       busyCount: parts.reduce((n, p) => n + p.busy.length, 0),
+      failed: parts.flatMap((p) => ('error' in p.project ? [p.project.name] : [])),
       landed: parts.flatMap((p) => (p.landed ? [p.landed] : [])).toSorted((a, b) => b.at - a.at)[0],
       projects: parts.map((p) => p.project),
       claudeWeek: claude === undefined ? undefined : Math.round(claude * 100),

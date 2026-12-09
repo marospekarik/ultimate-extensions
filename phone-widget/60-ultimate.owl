@@ -11,6 +11,9 @@ widget "ultimate" {
   state s = null
   state target = "ultimate" persist
   state sent = ""
+  state last = null
+  on last { sent = last.ok ? "sent to ${target}" : "not sent: ${last.code}" }
+  on target { sent = "" }
   every 1m { s = post(host + ":4748/api/extensions/phone-widget/actions/summary", {args: null}, {Origin: host + ":4748"}) }
   let d = s.out.result
   let me = (d.projects ?? []).find(p => p.name == target) ?? (d.projects ?? [])[0]
@@ -24,7 +27,7 @@ widget "ultimate" {
     gap: 6
     Row {
       Text { text: d.count == null ? "…" : "${d.count} waiting"; style: title; color: d.count > 0 ? accent : foreground; weight: 1 }
-      Text { text: "${d.busyCount ?? 0} busy"; style: muted }
+      Text { text: "${d.busyCount ?? 0} busy${len(d.failed ?? []) > 0 ? " · ! " + join(d.failed, ",") : ""}"; style: muted }
     }
     for w in (d.waiting ?? []).take(4) {
       Row {
@@ -58,8 +61,11 @@ widget "ultimate" {
       placeholder: sent != "" ? sent : "note to ${target}…"
       clear: true
       onSubmit: {
-        post("${host}:${me.port ?? 4748}/api/conversations/${me.ultimate}/submit", {text: value}, {Origin: "${host}:${me.port ?? 4748}"})
-        sent = "sent to ${target}"
+        if me != null && me.ultimate != null {
+          last = post("${host}:${me.port ?? 4748}/api/conversations/${me.ultimate}/submit", {text: value}, {Origin: "${host}:${me.port ?? 4748}"})
+        } else {
+          sent = "not sent: ${target} not ready"
+        }
       }
     }
   }
