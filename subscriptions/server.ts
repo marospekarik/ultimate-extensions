@@ -10,6 +10,7 @@ import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { defineExtension } from '@earendil-works/pi-durable'
 import type { CommitPublication, Harness } from '@earendil-works/pi-durable'
 import { credentialsPath, fetchClaude, notes, report, windows } from './anthropic.ts'
+import { fetchAntigravity, installed } from './antigravity.ts'
 import { fetchCodex } from './codex.ts'
 import { fetchOllama } from './ollama.ts'
 import { peak } from './peak.ts'
@@ -61,7 +62,7 @@ type Host = {
 
 type PlanId = Plan['id']
 /** Every plan, in sidebar order when the setting does not name one. */
-const PLANS: PlanId[] = ['claude', 'ollama', 'codex']
+const PLANS: PlanId[] = ['claude', 'ollama', 'codex', 'antigravity']
 
 async function userSettings(userHome: string): Promise<Record<string, unknown>> {
   try {
@@ -82,20 +83,21 @@ async function chosen(host: Host): Promise<PlanId[] | undefined> {
   return plans
 }
 
-/** Which credentials this machine has: Ollama's key and Pi's ChatGPT login. */
+/** Which credentials this machine has: Ollama's key, Pi's ChatGPT login and the `agy` binary. */
 async function credentials(host: Host) {
   return {
     keyed: (await secret(host.userHome, KEY)) !== undefined,
     login: host.modelRuntime.getProviderAuthStatus(LOGIN).configured,
+    agy: await installed(),
   }
 }
 
 /** The plans shown and polled: those the setting names, else those with a credential (or a reading) here. */
-async function visible(host: Host, state: Stored, found: { keyed: boolean; login: boolean }): Promise<PlanId[]> {
+async function visible(host: Host, state: Stored, found: { keyed: boolean; login: boolean; agy: boolean }): Promise<PlanId[]> {
   const named = await chosen(host)
   if (named) return named
   const claude = state.claude !== undefined || (await access(credentialsPath(host.userHome)).then(() => true, () => false))
-  return PLANS.filter((id) => (id === 'claude' ? claude : id === 'ollama' ? found.keyed : found.login))
+  return PLANS.filter((id) => (id === 'claude' ? claude : id === 'ollama' ? found.keyed : id === 'codex' ? found.login : found.agy))
 }
 
 let fetching: Promise<void> | undefined
@@ -122,7 +124,7 @@ const backoff = (retryAfter: number | undefined, last: { wait?: number } | undef
 type Failed = { ok: false; problem: string; limited?: boolean; retryAfter?: number }
 
 /** Stores a polled plan's answer: a newer good reading replaces the stored one, a failure keeps it with its reason. */
-function keep<P extends 'ollama' | 'codex'>(
+function keep<P extends 'ollama' | 'codex' | 'antigravity'>(
   host: Host,
   plan: P,
   result: { ok: true; snapshot: NonNullable<Stored[P]> } | Failed,
@@ -203,6 +205,27 @@ function askCodex(host: Host): Promise<void> {
   return codexFetching
 }
 
+let agyFetching: Promise<void> | undefined
+let agyAskedAt = 0
+
+/** Asks `agy usage --json` like Ollama: at most once every 20 s. */
+function askAntigravity(host: Host): Promise<void> {
+  if (agyFetching) return agyFetching
+  if (Date.now() - agyAskedAt < FLOOR) return Promise.resolve()
+  agyFetching = (async () => {
+    if (!(await installed())) return
+    agyAskedAt = Date.now()
+    await keep(host, 'antigravity', await fetchAntigravity())
+  })()
+    .catch(() => {
+      // A failed read keeps the stored reading; the next tick asks again.
+    })
+    .finally(() => {
+      agyFetching = undefined
+    })
+  return agyFetching
+}
+
 let claudeFetching: Promise<void> | undefined
 
 /**
@@ -251,6 +274,7 @@ function poll(host: Host, state: Stored, shown: PlanId[], due = false) {
   const stale = (at: number | undefined) => due || Date.now() - (at ?? 0) > POLL
   if (shown.includes('ollama') && stale(state.ollama?.at)) void ask(host)
   if (shown.includes('codex') && stale(state.codex?.at)) void askCodex(host)
+  if (shown.includes('antigravity') && stale(state.antigravity?.at)) void askAntigravity(host)
 }
 
 /** The shown plans as they stand now. */
@@ -284,7 +308,7 @@ const said = (problem: { problem: string; wait?: number }) =>
 export function assemble(
   state: Stored,
   shown: PlanId[],
-  { keyed, login }: { keyed: boolean; login: boolean },
+  { keyed, login, agy }: { keyed: boolean; login: boolean; agy: boolean },
   now = Date.now(),
 ): Usage {
   const claude: Plan = {
@@ -331,7 +355,21 @@ export function assemble(
       : {}),
     ...(login ? {} : { setup: 'sign in' }),
   }
-  const all = { claude, ollama, codex }
+  const antigravity: Plan = {
+    id: 'antigravity',
+    name: 'Antigravity',
+    detail: 'subscription',
+    // The row shows the first group (Gemini, where Neon runs); the card shows the rest too.
+    windows: settle(state.antigravity?.groups[0]?.windows ?? [], now),
+    groups: (state.antigravity?.groups ?? []).map((group) => ({ ...group, windows: settle(group.windows, now) })),
+    notes: [],
+    ...(state.antigravity ? { at: state.antigravity.at } : {}),
+    ...(agy && state.antigravityProblem && state.antigravityProblem.at > (state.antigravity?.at ?? 0)
+      ? said(state.antigravityProblem)
+      : {}),
+    ...(agy ? {} : { setup: 'install agy' }),
+  }
+  const all = { claude, ollama, codex, antigravity }
   return { plans: shown.map((id) => all[id]), peak: peak(now) }
 }
 
@@ -348,6 +386,7 @@ export const actions = {
       asked('ollama') ? ask(host) : undefined,
       asked('claude') ? askClaude(host, true) : undefined,
       asked('codex') ? askCodex(host) : undefined,
+      asked('antigravity') ? askAntigravity(host) : undefined,
     ])
     return plans(host)
   },

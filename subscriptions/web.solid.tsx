@@ -206,6 +206,25 @@ function Day(props: { today: Today }) {
   )
 }
 
+function Windows(props: { windows: UsageWindow[]; now: number }) {
+  return (
+    <For each={props.windows} keyed={(window) => window.key}>
+      {(window) => (
+        <div class="flex flex-col gap-0.5">
+          <div class="flex items-center gap-2">
+            <span class="w-12 shrink-0 text-muted-foreground">{window().label}</span>
+            <Bar class="w-auto flex-1" used={window().used} />
+            <span class={cn('w-8 shrink-0 text-right tabular-nums', tone(window().used))}>
+              {percent(window().used)}
+            </span>
+          </div>
+          <div class="pl-14 text-[10px] text-muted-foreground/60">{resets(window(), props.now)}</div>
+        </div>
+      )}
+    </For>
+  )
+}
+
 /**
  * One provider's whole story: its windows with resets, what it costs, and what the plan does at a limit. It mounts
  * when its row is opened and asks that provider at once; the stored numbers show until the answer replaces them.
@@ -232,26 +251,26 @@ function Card(props: { plan: Plan; peak: Peak; now: number }) {
             : `as of ${clock(plan().at!)} · ${age(plan().at!, props.now)}`}
         </span>
       </div>
-      <For each={plan().windows} keyed={(window) => window.key}>
-        {(window) => (
-          <div class="flex flex-col gap-0.5">
-            <div class="flex items-center gap-2">
-              <span class="w-12 shrink-0 text-muted-foreground">{window().label}</span>
-              <Bar class="w-auto flex-1" used={window().used} />
-              <span class={cn('w-8 shrink-0 text-right tabular-nums', tone(window().used))}>
-                {percent(window().used)}
-              </span>
+      <Show
+        when={plan().groups?.length}
+        fallback={<Windows now={props.now} windows={plan().windows} />}
+      >
+        <For each={plan().groups} keyed={(group) => group.name}>
+          {(group) => (
+            <div class="flex flex-col gap-2.5">
+              <span class="text-[10px] text-muted-foreground/70">{group().name}</span>
+              <Windows now={props.now} windows={group().windows} />
             </div>
-            <div class="pl-14 text-[10px] text-muted-foreground/60">
-              {resets(window(), props.now)}
-            </div>
-          </div>
-        )}
-      </For>
+          )}
+        </For>
+      </Show>
       <Show when={plan().id === 'claude' && plan().windows.length === 0}>
         <div class="text-muted-foreground/70">
           No reading yet. Refresh asks Anthropic, and every Claude Code turn brings one.
         </div>
+      </Show>
+      <Show when={plan().id === 'antigravity' && plan().setup}>
+        <div class="text-muted-foreground/70">The agy CLI is not installed here.</div>
       </Show>
       <Show when={plan().id === 'codex' && plan().setup}>
         <div class="text-muted-foreground/70">
@@ -312,7 +331,7 @@ function Card(props: { plan: Plan; peak: Peak; now: number }) {
       </Show>
       <div class="flex items-center justify-between border-t border-border/60 pt-1.5">
         <span class="truncate pr-2 text-[10px] text-muted-foreground/50">
-          {plan().windows.length > 1 ? 'account-wide' : ''}
+          {plan().windows.length > 1 || plan().groups?.length ? 'account-wide' : ''}
         </span>
         <Button
           aria-label={`Refresh ${plan().name} usage`}

@@ -6,6 +6,7 @@
  */
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { Snapshot as AntigravitySnapshot } from './antigravity.ts'
 import type { RateLimitInfo } from './anthropic.ts'
 import type { Snapshot as CodexSnapshot } from './codex.ts'
 import type { Snapshot } from './ollama.ts'
@@ -26,6 +27,10 @@ export type Stored = {
   codex?: CodexSnapshot
   /** Why the last ChatGPT request failed, and when; after a 429, `until` and `wait` as for Claude. */
   codexProblem?: { at: number; problem: string; until?: number; wait?: number }
+  /** Antigravity's last good reading; a failure leaves it in place. */
+  antigravity?: AntigravitySnapshot
+  /** Why the last `agy usage` failed, and when. */
+  antigravityProblem?: { at: number; problem: string; until?: number; wait?: number }
 }
 
 export const statePath = (userHome: string) => join(userHome, '.ultimate/subscriptions.json')

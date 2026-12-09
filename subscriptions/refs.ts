@@ -1,4 +1,4 @@
-/** Subscription usage: Claude Pro's, ChatGPT Codex's and Ollama Cloud's windows, credits and peak hours. Browser-safe. */
+/** Subscription usage: Claude Pro's, ChatGPT Codex's, Antigravity's and Ollama Cloud's windows, credits and peak hours. Browser-safe. */
 import { actionRef } from '@/sdk/solid'
 
 /** One usage window a provider reports, such as a 5-hour session or a week. */
@@ -22,11 +22,13 @@ export type Credits = { left: number; total?: number; until?: number }
 export type Today = { requests: number; usd?: number; input?: number; cached?: number; output?: number }
 
 export type Plan = {
-  id: 'claude' | 'codex' | 'ollama'
+  id: 'antigravity' | 'claude' | 'codex' | 'ollama'
   name: string
   /** What the plan is, under the name. */
   detail: string
   windows: UsageWindow[]
+  /** Antigravity's other model groups, which the card shows under the row's windows. */
+  groups?: { name: string; windows: UsageWindow[] }[]
   /** When these numbers were true (ms); absent while nothing is known. */
   at?: number
   notes: string[]
