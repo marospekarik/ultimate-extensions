@@ -880,6 +880,9 @@ function Switcher(props: {
           )}
         </For>
       </div>
+      <div class="flex shrink-0 flex-col px-[max(0.5rem,env(safe-area-inset-left))] pb-2">
+        <Footer where="phone" />
+      </div>
     </div>
   )
 }
