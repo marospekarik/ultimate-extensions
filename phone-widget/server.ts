@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { defineExtension } from '@earendil-works/pi-durable'
 
@@ -10,7 +10,11 @@ type Host = {
 type Message = { id: number; from: number | 'user'; to: unknown; reply: boolean; state: string; text: string; at: number; questions?: { text: string }[] }
 type Todo = { text: string; owner: string; at: number; done?: number }
 type Conversation = { id: number; inputAt?: number; title?: string; label?: string; busy?: boolean; concluded?: boolean }
-type Landed = { outcome: string; sha?: string; at: string; conversationId?: string; subject?: { title?: string }; tip: string }
+type Landed = { outcome: string; reason?: string; sha?: string; at: string; conversationId?: string; subject?: { title?: string }; tip: string; steps?: { at: number }[] }
+type Event = { project: string; port?: number; path: string; what: string; at: number }
+
+const JOTS = '.ultimate/reports/hub-345bc161/jots'
+const DIGEST_CAP = 30
 
 const TIMEOUT = 3000
 
@@ -65,7 +69,25 @@ async function one(name: string, url: string, port: number | undefined) {
   const landed = Object.values(workspaces.results)
     .filter((r) => r.outcome === 'landed')
     .at(-1)
+  const results = Object.values(workspaces.results)
+  const landedIds = new Set(results.filter((r) => r.outcome === 'landed').map((r) => Number(r.conversationId)))
+  const events: Event[] = []
+  for (const r of results) {
+    const at = r.steps?.at(-1)?.at
+    const path = `/?conversation=${r.conversationId}`
+    const title = (r.subject?.title ?? '').slice(0, 70)
+    if (at && r.outcome === 'landed') events.push({ project: name, port, path, at, what: `landed ${r.sha?.slice(0, 7)} ${title}` })
+    else if (at && r.outcome === 'failed') events.push({ project: name, port, path, at, what: `landing failed: ${title}` })
+  }
+  for (const c of conversations) {
+    if (!c.inputAt) continue
+    const title = (c.title ?? `#${c.id}`).slice(0, 70)
+    const path = `/?conversation=${c.id}`
+    if (c.label === 'coordinator' && c.concluded && !landedIds.has(c.id)) events.push({ project: name, port, path, at: c.inputAt, what: `finished ${title}` })
+    else if (c.label?.startsWith('dream') && c.concluded) events.push({ project: name, port, path, at: c.inputAt, what: `${c.label} done` })
+  }
   return {
+    events,
     project: { name, port, ultimate: standing?.ultimate },
     waiting,
     busy,
@@ -73,13 +95,40 @@ async function one(name: string, url: string, port: number | undefined) {
   }
 }
 
+const day = (at: Date) => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`
+
+async function latestJots(home: string, count: number) {
+  const dir = join(home, JOTS)
+  const files = (await readdir(dir).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : Promise.reject(error)))).filter((f) => f.endsWith('.md')).sort().reverse()
+  const jots: { day: string; time: string; text: string }[] = []
+  for (const file of files) {
+    const lines = (await readFile(join(dir, file), 'utf8')).split('\n').filter((l) => l.startsWith('- ')).reverse()
+    for (const line of lines) jots.push({ day: file.slice(0, -3), time: line.slice(2, 7), text: line.slice(8) })
+    if (jots.length >= count) break
+  }
+  return jots.slice(0, count)
+}
+
 export const actions = {
-  /** Compact JSON for the phone widget: what waits on the user in every running project, what is busy, the Plans. */
-  async summary(_args: unknown, { host }: { host: Host }) {
-    const [projects, registry, plans] = await Promise.all([
+  /** Append one line `- HH:MM text` to today's jots file in the hub project's reports. */
+  async jot(args: { text?: string } | null, { host }: { host: Host }) {
+    const text = args?.text?.replace(/\s*\n\s*/g, ' ').trim()
+    if (!text) throw new Error('jot needs {text}: a non-empty string')
+    const now = new Date()
+    const dir = join(host.userHome, JOTS)
+    await mkdir(dir, { recursive: true })
+    await appendFile(join(dir, `${day(now)}.md`), `- ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} ${text}\n`)
+    return { ok: true, day: day(now), time: now.toTimeString().slice(0, 5) }
+  },
+
+  /** Compact JSON for the phone widget: what waits on the user in every running project, what is busy, the Plans, the digest of events since `since` (epoch ms) and the latest jots. */
+  async summary(args: { since?: number } | null, { host }: { host: Host }) {
+    const since = args?.since ?? Date.now() - 86_400_000
+    const [projects, registry, plans, jots] = await Promise.all([
       host.projects(),
       json(join(host.userHome, '.ultimate/tailscale.json')),
       json(join(host.userHome, '.ultimate/subscriptions.json')),
+      latestJots(host.userHome, 5),
     ])
     const own = host.system().process.url
     const parts = await Promise.all(
@@ -89,13 +138,17 @@ export const actions = {
           return url ? [{ name: p.name || basename(p.root ?? ''), url, port: p.root ? registry.ports?.[p.root]?.port : undefined }] : []
         })
         .map(({ name, url, port }) =>
-          one(name, url, port).catch((error: Error) => ({ project: { name, port, error: error.message }, waiting: [], busy: [], landed: undefined })),
+          one(name, url, port).catch((error: Error) => ({ project: { name, port, error: error.message }, waiting: [], busy: [], landed: undefined, events: [] })),
         ),
     )
     const waiting = parts.flatMap((p) => p.waiting).toSorted((a, b) => a.at - b.at)
     const claude = plans.claude?.info?.unifiedWindows?.seven_day?.utilization
     const agy = plans.antigravity?.groups?.[0]?.windows?.find((w: { label: string }) => w.label === 'week')?.used
+    const digest = parts.flatMap((p) => p.events).filter((e) => e.at > since).toSorted((a, b) => b.at - a.at)
     return {
+      digest: digest.slice(0, DIGEST_CAP),
+      digestCount: digest.length,
+      jots,
       count: waiting.length,
       waiting: waiting.slice(0, 5),
       busy: parts.flatMap((p) => p.busy).slice(0, 5),
