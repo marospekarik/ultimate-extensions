@@ -25,6 +25,7 @@ type Row = {
   after: number | null
   reason?: string
   error?: string
+  seconds?: number
 }
 
 export const RESULT_KIND = 'restart-projects.result'
@@ -33,6 +34,25 @@ const ResultEntry = defineEntry<{ rows: Row[] }>(RESULT_KIND)
 const IN_PLACE_DEADLINE = 90_000
 const FALLBACK_DEADLINE = 120_000
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const secondsSince = (start: number) => Math.round((Date.now() - start) / 1000)
+
+/** The supervisor's last "did not release" line for the unit, which says why a swap stalled; undefined when the journal has none. */
+async function supervisorNote(unit: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await run('journalctl', ['--user', '-u', unit, '-n', '200', '--no-pager', '-o', 'cat'])
+    return stdout.match(/Core \d+ did not release[^\n]*/g)?.at(-1)
+  } catch {
+    return undefined
+  }
+}
+
+/** One-line reason for a failed in-place attempt: what it hit, how long it waited and what the supervisor said. */
+export function inPlaceReason(error: unknown, seconds: number, note?: string): string {
+  const raw = message(error)
+  const what = /timeout|aborted/i.test(raw) ? `timed out after ${seconds} s` : `failed after ${seconds} s: ${raw}`
+  const detail = note?.replace(/^Core (\d+) did not release \(([^)]*)\)/, (_m, core, why) => `core ${core} did not release (${why.replace(/^stalled closing /, '')})`)
+  return `in-place ${what}${detail ? `: ${detail}` : ''}`
+}
 
 /** The generation the project serves: the first `system` event of its event stream, read until the stream answers or the signal aborts. */
 async function servedGeneration(url: string, signal: AbortSignal, minimum: number, pace: Pace): Promise<number> {
@@ -112,6 +132,7 @@ async function restartOne(host: Host, project: Project, own: string, pace: Pace,
     row.before = await servedGeneration(running.url, AbortSignal.any([outer, AbortSignal.timeout(30_000)]), 0, pace)
     let reason = await forcedReason(row.unit, host.ultimateRoot)
     if (!reason) {
+      const attempt = Date.now()
       try {
         const response = await fetch(`${running.url}/api/restart`, {
           method: 'POST',
@@ -122,10 +143,11 @@ async function restartOne(host: Host, project: Project, own: string, pace: Pace,
         const body = (await response.json()) as { ok: boolean; generation?: number; error?: string }
         if (!response.ok || !body.ok || body.generation === undefined) throw new Error(body.error ?? `HTTP ${response.status}`)
         row.after = await servedGeneration(running.url, AbortSignal.any([outer, AbortSignal.timeout(IN_PLACE_DEADLINE)]), body.generation, pace)
+        row.seconds = secondsSince(attempt)
         return row
       } catch (error) {
         outer.throwIfAborted()
-        reason = `in-place restart failed: ${message(error)}`
+        reason = inPlaceReason(error, secondsSince(attempt), await supervisorNote(row.unit))
       }
     }
     row.status = 'fallback'
@@ -150,7 +172,7 @@ async function restartOne(host: Host, project: Project, own: string, pace: Pace,
 }
 
 const line = (row: Row) =>
-  `${row.name}: ${row.status}${row.reason ? ` (${row.reason})` : ''}${row.error ? ` - ${row.error}` : ''}${row.after !== null ? `, generation ${row.before} -> ${row.after}` : ''}`
+  `${row.name}: ${row.status}${row.reason ? ` (${row.reason})` : ''}${row.error ? ` - ${row.error}` : ''}${row.after !== null ? `, generation ${row.before} -> ${row.after}` : ''}${row.seconds !== undefined ? `, ${row.seconds} s` : ''}`
 
 let installed: { task: any } | undefined
 
