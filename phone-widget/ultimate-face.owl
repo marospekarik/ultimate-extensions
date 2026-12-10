@@ -46,8 +46,7 @@ face "ultimate" {
   every 1m { s = post(api + "summary", {args: {since: from * 1000}}, {Origin: host + ":4748"}) }
   on said.final { if value { draft = draft == "" ? value : draft + " " + value } }
   on last {
-    if last.ok { sent = "✓ ${mode == "note" ? "saved" : "sent"} · ${fmtTime(now, "HH:mm")}"; tone = green; draft = ""
-      s = post(api + "summary", {args: {since: from * 1000}}, {Origin: host + ":4748"}) }
+    if last.ok { sent = "✓ ${mode == "note" ? "saved" : "sent"} · ${fmtTime(now, "HH:mm")}"; tone = green; draft = "" }
     else { sent = "✗ failed (${last.code}), send again"; tone = red }
   }
 
