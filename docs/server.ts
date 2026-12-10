@@ -90,7 +90,7 @@ async function tailnetPorts(userHome: string): Promise<Record<string, number>> {
   );
 }
 
-export async function otherProjects(host: Host) {
+export async function runningProjects(host: Host) {
   const own = host
     .want<{ status(): { url?: string } }>({ name: "tailscale" })
     ?.status().url;
@@ -99,7 +99,7 @@ export async function otherProjects(host: Host) {
     tailnetPorts(host.userHome),
   ]);
   return projects.flatMap((project) => {
-    if (project.current || !project.running) return [];
+    if (!project.running) return [];
     const port = project.root ? ports[project.root] : undefined;
     const tailnet = own && port ? new URL(own) : undefined;
     if (tailnet) tailnet.port = String(port);
@@ -109,7 +109,15 @@ export async function otherProjects(host: Host) {
       ".ultimate/reports",
       project.home.split(sep).at(-1)!,
     );
-    return [{ name: project.name, url, reports }];
+    return [
+      {
+        name: project.name,
+        url,
+        tailnet: !!tailnet,
+        current: project.current,
+        reports,
+      },
+    ];
   });
 }
 
@@ -117,10 +125,16 @@ const LINKS =
   "When you write a report or doc, link what it mentions so the reader can tap it in Docs: a repo file as [name](/path/to/file.md) with a leading slash, and only a git-tracked file (commit it first); a report as [name](/.reports/YYYY-MM-DD-slug.md); a section as [step 3B](#step-3b) or [name](/path.md#section), where the anchor is the heading in lowercase, punctuation removed, spaces as hyphens (GitHub style; a repeated heading gets -1, -2); a site as a real link or a bare domain such as skat.dk. A doc that uses short ids (02b, step 3B) starts with a reference table whose rows link each id to its file or section.";
 
 export async function linksSection(host: Host) {
-  const others = await otherProjects(host);
-  if (others.length === 0) return LINKS;
+  const projects = await runningProjects(host);
+  const self = projects.find((project) => project.current && project.tailnet);
+  const own = self
+    ? `This project opens at ${self.url}; give that URL, never 127.0.0.1, when you link a page or file outside Docs.`
+    : undefined;
+  const others = projects.filter((project) => !project.current);
+  if (others.length === 0) return own ? [LINKS, own].join("\n") : LINKS;
   return [
     LINKS,
+    ...(own ? [own] : []),
     "Those links open in this project only. A report or doc that belongs to another project (one you wrote into its reports folder, or a file in its repo) is linked with the full URL of that project's own instance: [name](<url>/?doc=.reports/YYYY-MM-DD-slug.md) for a report, [name](<url>/?doc=path/to/file.md) for a repo file, #section appended for a section. The other running projects, with the URL the user opens each at and its reports folder:",
     ...others.map(
       (project) =>
