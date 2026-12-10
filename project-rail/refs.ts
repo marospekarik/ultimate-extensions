@@ -27,6 +27,8 @@ export type RailProject = {
   group?: string
   /** The group's place in the config: groups keep this order. */
   groupIndex?: number
+  /** Folder of the project this one sits under: same group, listed right after it, drawn indented. */
+  parent?: string
   /** The group's hue; absent for 'Other'. */
   hue?: number
   /** The project's place in its group (0-3): lightness steps within the hue. */
