@@ -62,15 +62,25 @@ export function FileButton(props: {
   selected: boolean;
   onSelect: (path: string) => void;
 }) {
+  let button: HTMLButtonElement | undefined;
+  createEffect(
+    () => props.selected,
+    (selected) => {
+      if (selected) button?.scrollIntoView({ block: "nearest" });
+    },
+  );
   return (
     <Button
+      aria-current={props.selected ? "page" : undefined}
       aria-label={props.path}
       class={cn(
         "hover:bg-accent/60 h-auto w-full items-baseline justify-start gap-2 rounded-none py-1 pr-3 text-left whitespace-normal",
         rowText,
-        props.selected && "bg-accent text-foreground",
+        props.selected &&
+          "bg-brand/10 text-foreground hover:bg-brand/10 shadow-[inset_2px_0_0_var(--brand)]",
       )}
       onClick={() => props.onSelect(props.path)}
+      ref={button}
       size={null}
       style={indent(props.depth ?? 0)}
       title={props.path}
