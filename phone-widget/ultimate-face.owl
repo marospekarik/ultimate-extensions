@@ -1,0 +1,190 @@
+face "ultimate" {
+  meta { owl: 21 }
+  edge: true
+
+  // The tailnet host of the main Ultimate; each project has its own port.
+  let host = "https://kiddoollama.tail3cfa30.ts.net"
+  let api = host + ":4748/api/extensions/phone-widget/actions/"
+  // Chips under the input, in order. Edit this list to change them.
+  let chips = ["hub", "ultimate", "latent-works", "lora-pilot", "life"]
+
+  source now = clock every 30s
+  source said = android.speech
+  source modes = android.modes
+
+  state s = null
+  state since = 0 persist
+  state mode = "note" persist
+  state tag = ""
+  state draft = ""
+  state sent = ""
+  state tone = muted
+  state last = null
+
+  let from = since == 0 ? now - 86400 : since
+  let d = s.out.result
+  let projects = d.projects ?? []
+  let digest = d.digest ?? []
+
+  // A jot that starts with #word is tagged with the project whose name starts with the word.
+  let first = split(trim(draft), " ")[0]
+  let typed = startsWith(first, "#") ? first : ""
+  let typedProject = typed == "" ? null : projects.find(p => startsWith(p.name, replace(typed, "#", "")))
+  let pickedProject = tag == "" ? null : projects.find(p => p.name == tag)
+  let askProject = pickedProject ?? typedProject ?? projects.find(p => p.name == "hub")
+  let outText = (mode == "note" && tag != "" && typed == "") ? "#${tag} ${trim(draft)}" : trim(draft)
+
+  every 1m { s = post(api + "summary", {args: {since: from * 1000}}, {Origin: host + ":4748"}) }
+  on said.final { if value { draft = draft == "" ? value : draft + " " + value } }
+  on last {
+    if last.ok { sent = "✓ ${mode == "note" ? "saved" : "sent"} · ${fmtTime(now, "HH:mm")}"; tone = green; draft = ""
+      s = post(api + "summary", {args: {since: from * 1000}}, {Origin: host + ":4748"}) }
+    else { sent = "✗ failed (${last.code}), send again"; tone = red }
+  }
+
+  background: alpha(background, 0.85)
+
+  Box {
+    Canvas {
+      fps: 1
+      let drift = sin(time / 90) * 6
+      let n = min(d.busyCount ?? 0, 8)
+      let comets = min(count(digest, e => startsWith(e.what, "landed")), 6)
+      // lower half: faint dust
+      for i in range(40) {
+        circle(hash(1, i) * width, height * 0.5 + hash(2, i) * height * 0.5, 0.8 + hash(3, i), color: alpha(muted, 0.25))
+      }
+      // header band: one star per running job, joined by thin lines
+      for i in range(n) {
+        let x = 24 + hash(4, i) * (width - 48) + drift
+        let y = screenTop + 8 + hash(5, i) * 70
+        circle(x, y, 8, color: alpha(accent, 0.08))
+        circle(x, y, 2.6, color: alpha(accent, 0.55))
+        if i > 0 {
+          line(24 + hash(4, i - 1) * (width - 48) + drift, screenTop + 8 + hash(5, i - 1) * 70, x, y, stroke: alpha(accent, 0.2), width: 0.7)
+        }
+      }
+      // one short comet per landing
+      for i in range(comets) {
+        let x = 40 + hash(6, i) * (width - 80) + drift
+        let y = screenTop + 6 + hash(7, i) * 60
+        line(x, y, x - 20, y + 7, stroke: alpha(green, 0.3), width: 1.2, cap: round)
+        circle(x, y, 1.6, color: alpha(green, 0.5))
+      }
+    }
+
+    Column {
+      padding: [14, screenTop + 10, 14, 0]
+      gap: 8
+
+      Text { text: fmtTime(now, "EEEE d MMM · HH:mm"); style: title }
+
+      Column {
+        gap: 6
+        padding: 8
+        radius: 10
+        background: alpha(background, tileOpacity)
+        frost: tileFrost
+        Row {
+          align: center
+          Input {
+            weight: 1
+            lines: 3
+            text: draft
+            placeholder: mode == "note" ? "jot an idea… (or start with #lora)" : "ask ${askProject.name ?? "hub"}'s @ultimate…"
+            onChange: { draft = value; if sent != "sending…" { sent = "" } }
+          }
+          Text { text: said.listening ? "⏹" : "🎤"; fontSize: 20; padding: 8; onTap: speech("toggle") }
+          Text {
+            text: "➤"; fontSize: 20; padding: 8; color: accent
+            onTap: {
+              if trim(draft) != "" && sent != "sending…" {
+                if mode == "note" {
+                  sent = "sending…"
+                  tone = muted
+                  last = post(api + "jot", {args: {text: outText}}, {Origin: host + ":4748", "User-Agent": "Omalauncher (Android; Mobi) phone widget"})
+                } else if askProject != null && askProject.ultimate != null {
+                  sent = "sending…"
+                  tone = muted
+                  last = post("${host}:${askProject.port ?? 4748}/api/conversations/${askProject.ultimate}/submit", {text: trim(draft)}, {Origin: "${host}:${askProject.port ?? 4748}", "User-Agent": "Omalauncher (Android; Mobi) phone widget"})
+                } else {
+                  sent = "✗ no @ultimate to ask"
+                  tone = red
+                }
+              }
+            }
+          }
+        }
+        Row {
+          Text { text: "note"; style: small; padding: [10, 3]; radius: 12; color: mode == "note" ? background : muted; background: mode == "note" ? accent : surface; onTap: mode = "note" }
+          Text { text: "ask @ultimate"; style: small; padding: [10, 3]; radius: 12; color: mode == "ask" ? background : muted; background: mode == "ask" ? accent : surface; onTap: mode = "ask" }
+          if sent != "" { Text { text: sent; style: small; color: tone; maxLines: 1; weight: 1 } }
+        }
+        Flow {
+          for c in chips {
+            Text { text: c; style: small; padding: [10, 3]; radius: 12; color: tag == c ? background : muted; background: tag == c ? accent : surface; onTap: tag = tag == c ? "" : c }
+          }
+        }
+      }
+
+      Column {
+        weight: 1
+        gap: 2
+        padding: 8
+        radius: 10
+        background: alpha(background, tileOpacity)
+        frost: tileFrost
+        Row {
+          align: center
+          Text { text: "SINCE ${fmtTime(from, "HH:mm")} (${d.digestCount ?? 0})"; style: label; color: accent; weight: 1 }
+          Text { text: "mark read"; style: small; color: accent; padding: [6, 4]; onTap: { since = now; s = post(api + "summary", {args: {since: now * 1000}}, {Origin: host + ":4748"}) } }
+        }
+        Column {
+          weight: 1
+          scroll: true
+          for e in digest {
+            Row {
+              onTap: url("ultimate://open?u=" + enc("${host}:${e.port ?? 4748}${e.path}"))
+              Text { text: e.project; style: small; color: accent }
+              Text { text: "· ${e.what}"; style: small; maxLines: 1; weight: 1 }
+              Text { text: fmtTime(e.at / 1000, "HH:mm"); style: small; color: muted }
+            }
+          }
+        }
+      }
+
+      Column {
+        gap: 2
+        padding: 8
+        radius: 10
+        background: alpha(background, tileOpacity)
+        frost: tileFrost
+        Text { text: "NEEDS YOU (${d.count ?? 0})"; style: label; color: accent }
+        for w in (d.waiting ?? []).take(3) {
+          Row {
+            onTap: url("ultimate://open?u=" + enc("${host}:${w.port ?? 4748}${w.path}"))
+            Text { text: w.project; style: small; color: accent }
+            Text { text: w.title; style: small; maxLines: 1; weight: 1 }
+          }
+        }
+        Text { text: "RUNNING (${d.busyCount ?? 0})"; style: label; color: accent }
+        for b in (d.busy ?? []).take(5) {
+          Row {
+            onTap: url("ultimate://open?u=" + enc("${host}:${b.port ?? 4748}${b.path}"))
+            Text { text: "●"; style: small; color: green }
+            Text { text: b.project; style: small; color: accent }
+            Text { text: "· ${b.title}"; style: small; maxLines: 1; weight: 1 }
+          }
+        }
+        Text { text: "RECENT JOTS"; style: label; color: accent }
+        for j in (d.jots ?? []).take(4) {
+          Row {
+            Text { text: j.time; style: small; color: muted }
+            Text { text: j.text; style: small; maxLines: 1; weight: 1 }
+          }
+        }
+      }
+      Spacer { height: screenInset + 4 }
+    }
+  }
+}
