@@ -597,7 +597,7 @@ function Row(props: {
       class={cn(
         'flex w-full shrink-0 items-center gap-1',
         project().parent &&
-          'border-l border-border/70 group-hover/rail:ml-2 group-hover/rail:w-[calc(100%-0.5rem)] group-has-[:focus-visible]/rail:ml-2 group-has-[:focus-visible]/rail:w-[calc(100%-0.5rem)]',
+          'relative pl-0 transition-[padding] duration-150 ease-out before:absolute before:-top-1 before:bottom-0 before:left-0 before:w-px before:bg-border/70 group-hover/rail:pl-2 group-has-[:focus-visible]/rail:pl-2 motion-reduce:transition-none',
       )}
       data-rail-url={project().url}
     >
@@ -758,7 +758,8 @@ function SwitcherRow(props: {
     <div
       class={cn(
         'flex min-h-14 items-stretch gap-1 rounded-lg',
-        project().parent && 'ml-2.5 w-[calc(100%-0.625rem)] border-l border-border/70',
+        project().parent &&
+          'relative ml-2.5 w-[calc(100%-0.625rem)] before:absolute before:-top-1 before:bottom-0 before:-left-px before:w-px before:bg-border/70',
         project().current && 'bg-accent text-foreground',
       )}
     >
