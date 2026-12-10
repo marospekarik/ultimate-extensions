@@ -36,7 +36,7 @@ widget "ultimate" {
     }
     for w in (d.waiting ?? []).take(4) {
       Row {
-        onTap: url("${host}:${w.port ?? 4748}${w.path}")
+        onTap: url("ultimate://open?u=" + enc("${host}:${w.port ?? 4748}${w.path}"))
         Text { text: w.project; style: muted; maxLines: 1; width: 70 }
         Text { text: w.title; maxLines: 1; weight: 1 }
         Text { text: fmtAgo(w.at / 1000, now); style: muted }
@@ -46,11 +46,11 @@ widget "ultimate" {
       Text {
         text: "#${d.landed.conversation} · ${d.landed.title} · ${d.landed.sha}"
         style: small; color: muted; maxLines: 1
-        onTap: url("${host}:${d.landed.port ?? 4748}${d.landed.path}")
+        onTap: url("ultimate://open?u=" + enc("${host}:${d.landed.port ?? 4748}${d.landed.path}"))
       }
     }
     for b in (d.busy ?? []).take(2) {
-      Text { text: "● ${b.title}"; style: small; maxLines: 1; onTap: url("${host}:${b.port ?? 4748}${b.path}") }
+      Text { text: "● ${b.title}"; style: small; maxLines: 1; onTap: url("ultimate://open?u=" + enc("${host}:${b.port ?? 4748}${b.path}")) }
     }
     Spacer { weight: 1 }
     Row {
