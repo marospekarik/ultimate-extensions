@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readdir, readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { defineExtension } from '@earendil-works/pi-durable'
 
@@ -15,6 +15,7 @@ type Event = { project: string; port?: number; path: string; what: string; at: n
 
 const JOTS = '.ultimate/reports/hub-345bc161/jots'
 const DIGEST_CAP = 30
+const IMAGE_LIMIT = 10 * 1_048_576
 
 const TIMEOUT = 3000
 
@@ -110,15 +111,33 @@ async function latestJots(home: string, count: number) {
 }
 
 export const actions = {
-  /** Append one line `- HH:MM text` to today's jots file in the hub project's reports. */
-  async jot(args: { text?: string } | null, { host }: { host: Host }) {
-    const text = args?.text?.replace(/\s*\n\s*/g, ' ').trim()
-    if (!text) throw new Error('jot needs {text}: a non-empty string')
+  /** Append one line `- HH:MM text` to today's jots file in the hub project's reports. `images` ({name, mimeType, data base64}, at most 10 MB each) are saved beside it in `YYYY-MM-DD/HHMMSS-<n>.<ext>` and linked on the same line. */
+  async jot(args: { text?: string; images?: { name?: string; mimeType?: string; data?: string }[] } | null, { host }: { host: Host }) {
+    const text = args?.text?.replace(/\s*\n\s*/g, ' ').trim() ?? ''
+    const images = args?.images ?? []
+    if (!text && !images.length) throw new Error('jot needs {text}: a non-empty string, or {images}')
+    const files = images.map((image, index) => {
+      const bytes = Buffer.from(image.data ?? '', 'base64')
+      if (!bytes.length) throw new Error(`jot image ${index + 1} has no base64 data`)
+      if (bytes.length > IMAGE_LIMIT) throw new Error(`jot image ${index + 1} is ${Math.ceil(bytes.length / 1_048_576)} MB; the limit is ${IMAGE_LIMIT / 1_048_576} MB per image`)
+      const ext = /^image\/(png|jpe?g|gif|webp)$/.exec(image.mimeType ?? '')?.[1]
+      if (!ext) throw new Error(`jot image ${index + 1} has type ${image.mimeType}; send image/png, image/jpeg, image/gif or image/webp`)
+      return { bytes, ext: ext === 'jpeg' ? 'jpg' : ext }
+    })
     const now = new Date()
+    const two = (n: number) => String(n).padStart(2, '0')
     const dir = join(host.userHome, JOTS)
+    const stamp = `${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`
+    const links: string[] = []
+    if (files.length) await mkdir(join(dir, day(now)), { recursive: true })
+    for (const [index, file] of files.entries()) {
+      const name = `${stamp}-${index + 1}.${file.ext}`
+      await writeFile(join(dir, day(now), name), file.bytes)
+      links.push(`![](${day(now)}/${name})`)
+    }
     await mkdir(dir, { recursive: true })
-    await appendFile(join(dir, `${day(now)}.md`), `- ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} ${text}\n`)
-    return { ok: true, day: day(now), time: now.toTimeString().slice(0, 5) }
+    await appendFile(join(dir, `${day(now)}.md`), `- ${two(now.getHours())}:${two(now.getMinutes())} ${[text, ...links].filter(Boolean).join(' ')}\n`)
+    return { ok: true, day: day(now), time: now.toTimeString().slice(0, 5), images: links.length }
   },
 
   /** Compact JSON for the phone widget: what waits on the user in every running project, what is busy, the Plans, the digest of events since `since` (epoch ms) and the latest jots. */
