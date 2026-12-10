@@ -151,12 +151,20 @@ function toggleSort() {
 const isWarm = (project: RailProject) =>
   project.warm !== undefined && heat(project.warm, Date.now()) === 'warm' ? 1 : 0
 
+/** A parent with its children is one unit, ranked by the parent, so the sort never lifts a child above it. */
+function unitsByPending(group: RailProject[]) {
+  const units = group
+    .filter((project) => !project.parent)
+    .map((root) => [root, ...group.filter((project) => project.parent === root.folder)])
+  return units.toSorted(
+    ([a], [b]) => (b.waiting ?? 0) - (a.waiting ?? 0) || isWarm(b) - isWarm(a),
+  )
+}
+
 /** Within each block (a group, or a machine's ungrouped tiles): most open questions first, then warm projects, then the name order. */
 function sortedByPending(projects: RailProject[]) {
   return blocks(projects).flatMap(([, group]) =>
-    sortOn()
-      ? group.toSorted((a, b) => (b.waiting ?? 0) - (a.waiting ?? 0) || isWarm(b) - isWarm(a))
-      : group,
+    sortOn() ? unitsByPending(group).flat() : group,
   )
 }
 
@@ -585,7 +593,14 @@ function Row(props: {
   const viewport = useViewport()
   const compact = () => viewport() !== 'phone'
   return (
-    <div class="flex w-full shrink-0 items-center gap-1" data-rail-url={project().url}>
+    <div
+      class={cn(
+        'flex w-full shrink-0 items-center gap-1',
+        project().parent &&
+          'border-l border-border/70 group-hover/rail:ml-2 group-hover/rail:w-[calc(100%-0.5rem)] group-has-[:focus-visible]/rail:ml-2 group-has-[:focus-visible]/rail:w-[calc(100%-0.5rem)]',
+      )}
+      data-rail-url={project().url}
+    >
       <a
         aria-busy={props.leaving.is(project()) ? 'true' : undefined}
         aria-current={project().current ? 'page' : undefined}
@@ -743,6 +758,7 @@ function SwitcherRow(props: {
     <div
       class={cn(
         'flex min-h-14 items-stretch gap-1 rounded-lg',
+        project().parent && 'ml-2.5 w-[calc(100%-0.625rem)] border-l border-border/70',
         project().current && 'bg-accent text-foreground',
       )}
     >

@@ -172,6 +172,7 @@ type RailFile = {
   seen?: Record<string, string>
   inbox?: Record<string, number[]>
   groups?: Record<string, string[]>
+  parents?: Record<string, string>
   icons?: Record<string, string>
   home?: string
 }
@@ -207,6 +208,33 @@ function placement(config: unknown) {
         : (BRAND_HUE + ((others.indexOf(name) + 1) * 360) / (others.length + 1)) % 360
     return { group: name, groupIndex: index, hue, shade: groups[name].indexOf(folder) % SHADES }
   }
+}
+
+/**
+ * Marks each child of `parents` (folder → parent folder) with its `parent` and lists it right after that parent, its
+ * siblings in the config's order. An entry whose parent is not running, not in the child's group or itself a child is
+ * ignored, so a tile never hangs under nothing.
+ */
+function nested<T extends { folder: string; group?: string }>(tiles: T[], parents: unknown) {
+  const map = parents && typeof parents === 'object' ? (parents as Record<string, unknown>) : {}
+  const parentOf = (tile: T) => {
+    const wanted = map[tile.folder]
+    const parent = tiles.find((other) => other.folder === wanted)
+    return typeof wanted === 'string' &&
+      parent?.group !== undefined &&
+      parent.group === tile.group &&
+      typeof map[wanted] !== 'string'
+      ? wanted
+      : undefined
+  }
+  const children = tiles
+    .map((tile) => ({ ...tile, parent: parentOf(tile) }))
+    .filter((tile) => tile.parent)
+    .toSorted((a, b) => Object.keys(map).indexOf(a.folder) - Object.keys(map).indexOf(b.folder))
+  const kids = new Set(children.map((child) => child.folder))
+  return tiles
+    .filter((tile) => !kids.has(tile.folder))
+    .flatMap((tile) => [tile, ...children.filter((child) => child.parent === tile.folder)])
 }
 
 async function readRailFile(userHome: string): Promise<RailFile> {
@@ -409,7 +437,7 @@ export const actions = {
     ])
     if (JSON.stringify({ seen, inbox }) !== before)
       await writeRailFile(host.userHome, { ...file, seen, inbox })
-    return tiles
+    return nested(tiles, file.parents)
   },
 }
 
