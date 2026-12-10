@@ -11,8 +11,13 @@ widget "ultimate" {
   state s = null
   state target = "ultimate" persist
   state sent = ""
+  state tone = muted
+  state draft = ""
   state last = null
-  on last { sent = last.ok ? "sent to ${target}" : "not sent: ${last.code}" }
+  on last {
+    if last.ok { sent = "✓ sent to ${target} · ${fmtTime(now, "HH:mm")}"; tone = green; draft = "" }
+    else { sent = "✗ not sent (${last.code}), send again"; tone = red }
+  }
   on target { sent = "" }
   every 1m { s = post(host + ":4748/api/extensions/phone-widget/actions/summary", {args: null}, {Origin: host + ":4748"}) }
   let d = s.out.result
@@ -57,14 +62,21 @@ widget "ultimate" {
         Text { text: p.name; style: small; padding: [6, 2]; radius: 6; color: p.name == target ? accent : muted; onTap: target = p.name }
       }
     }
+    if sent != "" {
+      Text { text: sent; style: small; color: tone; maxLines: 1 }
+    }
     Input {
-      placeholder: sent != "" ? sent : "note to ${target}…"
-      clear: true
+      text: draft
+      placeholder: "note to ${target}…"
+      onChange: { draft = value; if value != "" && sent != "sending…" { sent = "" } }
       onSubmit: {
-        if me != null && me.ultimate != null {
-          last = post("${host}:${me.port ?? 4748}/api/conversations/${me.ultimate}/submit", {text: value}, {Origin: "${host}:${me.port ?? 4748}"})
-        } else {
-          sent = "not sent: ${target} not ready"
+        if value != "" && sent != "sending…" && me != null && me.ultimate != null {
+          sent = "sending…"
+          tone = muted
+          last = post("${host}:${me.port ?? 4748}/api/conversations/${me.ultimate}/submit", {text: value}, {Origin: "${host}:${me.port ?? 4748}", "User-Agent": "Omalauncher (Android; Mobi) phone widget"})
+        } else if value != "" {
+          sent = "✗ ${target} not ready"
+          tone = red
         }
       }
     }
