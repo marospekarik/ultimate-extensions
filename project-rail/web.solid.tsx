@@ -938,7 +938,7 @@ function Rail() {
               aria-current={home()?.current ? 'page' : undefined}
               aria-label="Home"
               class={cn(
-                'flex min-w-0 flex-1 shrink-0 items-center gap-2.5 rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'flex min-w-0 flex-1 shrink-0 items-start gap-2.5 rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 home()?.current
                   ? 'bg-accent text-foreground'
                   : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
@@ -951,22 +951,65 @@ function Rail() {
             >
               <span
                 class={cn(
-                  'relative flex shrink-0 items-center justify-center',
-                  viewport() === 'phone' ? 'size-10' : 'size-8',
+                  'flex shrink-0 flex-col items-center',
+                  viewport() === 'phone' ? 'w-10' : 'w-7',
                 )}
               >
-                <HouseIcon class="size-4" />
+                <span
+                  class={cn(
+                    'relative flex shrink-0 items-center justify-center',
+                    viewport() === 'phone' ? 'size-10' : 'size-7',
+                  )}
+                >
+                  <HouseIcon class="size-4" />
+                  <Show when={home()}>
+                    {(project) => (
+                      <>
+                        <Badge
+                          count={project().waiting}
+                          hint={waitingHint(project(), now())}
+                          stale={stale(project(), now())}
+                        />
+                        <Show when={project().warm}>
+                          <span class="absolute -right-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar">
+                            <Flame now={now()} warm={project().warm} />
+                          </span>
+                        </Show>
+                      </>
+                    )}
+                  </Show>
+                </span>
+                <span
+                  class={cn(
+                    'font-mono text-[9px] text-muted-foreground tabular-nums',
+                    viewport() === 'phone' ? 'h-3 leading-3' : 'h-2.5 leading-2.5',
+                  )}
+                  title={
+                    home()?.tokens === undefined
+                      ? undefined
+                      : `@ultimate context: ${home()!.tokens!.toLocaleString()} tokens`
+                  }
+                >
+                  {home()?.tokens === undefined ? '' : tokens(home()!.tokens!)}
+                </span>
+              </span>
+              <span class="min-w-0 flex-1 self-center pr-1 whitespace-nowrap">
+                <span class="block text-[12px] text-foreground">Home</span>
                 <Show when={home()}>
                   {(project) => (
-                    <Badge
-                      count={project().waiting}
-                      hint={waitingHint(project(), now())}
-                      stale={stale(project(), now())}
-                    />
+                    <span
+                      class={cn(
+                        'block truncate font-mono text-[10px]',
+                        project().warm && heat(project().warm!, now()) === 'failed'
+                          ? 'text-red-500'
+                          : 'text-muted-foreground',
+                      )}
+                    >
+                      {project().warm ? warmLine(project().warm!, now()) : 'Keep warm unknown'}
+                    </span>
                   )}
                 </Show>
               </span>
-              <span class="text-[12px] whitespace-nowrap">Home</span>
             </a>
             <SortToggle class="hidden group-hover/rail:grid group-has-data-open/rail:grid group-has-[:focus-visible]/rail:grid" />
           </div>
