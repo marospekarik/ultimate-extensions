@@ -8,7 +8,7 @@ type Host = {
   system(): { process: { url: string } }
 }
 type Message = { id: number; from: number | 'user'; to: unknown; reply: boolean; state: string; text: string; at: number; questions?: { text: string }[] }
-type Todo = { text: string; owner: string; at: number; done?: number }
+type Todo = { kind?: string; text: string; owner: string; at: number; done?: number }
 type Conversation = { id: number; inputAt?: number; title?: string; label?: string; busy?: boolean; concluded?: boolean }
 type Landed = { outcome: string; reason?: string; sha?: string; at: string; conversationId?: string; subject?: { title?: string }; tip: string; steps?: { at: number }[] }
 type Event = { project: string; port?: number; path: string; what: string; at: number }
@@ -61,7 +61,7 @@ async function one(name: string, url: string, port: number | undefined) {
       title: gist(m.questions?.[0]?.text ?? m.text),
       at: m.at,
     }))
-  const mine = todos.items.filter((t) => t.owner === 'user' && !t.done)
+  const mine = todos.items.filter((t) => (t.kind ?? 'todo') === 'todo' && t.owner === 'user' && !t.done)
   if (mine.length)
     waiting.push({ kind: 'todo', project: name, port, path: '/?inbox', title: `${mine.length} to-do${mine.length > 1 ? 's' : ''}: ${gist(mine[0].text)}`, at: Math.min(...mine.map((t) => t.at)) })
   const busy = conversations
@@ -85,7 +85,6 @@ async function one(name: string, url: string, port: number | undefined) {
     const title = (c.title ?? `#${c.id}`).slice(0, 70)
     const path = `/?conversation=${c.id}`
     if (c.label === 'coordinator' && c.concluded && !landedIds.has(c.id)) events.push({ project: name, port, path, at: c.inputAt, what: `finished ${title}` })
-    else if (c.label?.startsWith('dream') && c.concluded) events.push({ project: name, port, path, at: c.inputAt, what: `${c.label} done` })
   }
   return {
     events,
