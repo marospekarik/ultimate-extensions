@@ -322,12 +322,12 @@ export default defineWebExtension({
       keys: 'escape',
       whileTyping: true,
       when: ({ conversationId }) => {
-        const { view, viewsOf } = getState()
+        const { view, docs, docsOf } = getState()
         const current =
           conversationId === undefined || view?.conversation.id === conversationId
-            ? view
-            : viewsOf[conversationId]
-        const session = current?.docs[SessionDoc.kind] as Partial<AcpSession> | undefined
+            ? docs
+            : docsOf[conversationId]
+        const session = current?.[SessionDoc.kind] as Partial<AcpSession> | undefined
         return session?.status === 'running'
       },
       run: ({ conversationId }) => api.action(CancelAction, null, { conversationId }),
