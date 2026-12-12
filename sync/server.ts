@@ -19,7 +19,7 @@ type ExtensionHost = {
   want<S>(api: Api<S>): S | undefined
 }
 type Apis = {
-  Workspaces: Api<{ serialize<T>(source: string, operation: () => Promise<T>): Promise<T> }>
+  Workspaces: Api<unknown>
   Conversations: Api<unknown>
   Subagents: Api<{ standing(name: string, ctx: unknown): Promise<number> }>
   Pause: Api<{ paused(): boolean }>
@@ -184,7 +184,7 @@ export const actions = {
   pull: action(async (_args, { host }) => {
     const { root, git } = await checkout(host)
     const result = await lib.withLock(await lib.gitPath(git, root, lib.cloneLock), () =>
-      pull(git, root, (operation) => host.need(apis.Workspaces).serialize(root, operation)),
+      pull(git, root),
     )
     await refresh(host, true)
     return (
