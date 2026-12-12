@@ -2,29 +2,17 @@
 import {
   ArrowUpRightIcon,
   ArrowDownUpIcon,
-  Ellipsis,
   FlameIcon,
-  FoldVerticalIcon,
   HouseIcon,
   LayoutListIcon,
   XIcon,
-  MoonIcon,
-  MoonStarIcon,
 } from '@lucide/solid'
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu.solid.tsx'
 import {
   api,
   cn,
   defineWebExtension,
-  errorMessage,
   holdEscape,
-  notify,
   ROOT,
   useAction,
   useNow,
@@ -34,8 +22,8 @@ import {
   useViewport,
 } from '@/sdk/solid'
 import { Footer } from './footer.solid.tsx'
-import { ManageAction, ProjectsAction, SeenAction } from './refs.ts'
-import type { RailOp, RailProject, RailWarm } from './refs.ts'
+import { ProjectsAction, SeenAction } from './refs.ts'
+import type { RailProject } from './refs.ts'
 
 /** Lightness and chroma steps inside a group's hue: a project's shade is its place in the group. */
 const LIGHT = [0.9, 0.85, 0.8, 0.75]
@@ -98,7 +86,7 @@ const local = /^(localhost|127\.0\.0\.1|\[::1\])$/
 const target = (project: RailProject) => (project.remote ? '_blank' : undefined)
 const rel = (project: RailProject) => (project.remote ? 'noopener noreferrer' : undefined)
 
-/** Claude's long prompt cache lives an hour from @ultimate's last request (keep-warm's `TTL`). */
+/** Claude's long prompt cache lives an hour from @ultimate's last answer. */
 const TTL = 60 * 60_000
 
 /** Where a tile leads: the tailnet port when this page was opened over the tailnet, else the loopback URL. */
@@ -148,8 +136,7 @@ function toggleSort() {
   setSortOn(next)
 }
 
-const isWarm = (project: RailProject) =>
-  project.warm !== undefined && heat(project.warm, Date.now()) === 'warm' ? 1 : 0
+const isWarm = (project: RailProject) => (isCacheWarm(project, Date.now()) ? 1 : 0)
 
 /** A parent with its children is one unit, ranked by the parent, so the sort never lifts a child above it. */
 function unitsByPending(group: RailProject[]) {
@@ -306,12 +293,12 @@ function useMarkSeen() {
 }
 
 function useProjects() {
-  const { data, refetch } = useAction(ProjectsAction, null, {
+  const { data } = useAction(ProjectsAction, null, {
     conversation: ROOT,
     every: 15_000,
     onError: () => {},
   })
-  return { projects: () => data() ?? [], refetch }
+  return { projects: () => data() ?? [] }
 }
 
 /** @ultimate's context as the user reads it: 950, 18K, 125K, 1.2M. */
@@ -319,69 +306,6 @@ function tokens(count: number) {
   if (count < 1000) return String(count)
   if (count < 999_500) return `${Math.round(count / 1000)}K`
   return `${(count / 1_000_000).toFixed(1)}M`
-}
-
-/**
- * The ⋯ menu of a project on this machine: keep-warm on or off, compact then off, Dream, and Dream and fall asleep
- * (or cancel it while armed). An item stays pending
- * until that project answered; the rail then reads again so the flame and size follow.
- */
-function ProjectMenu(props: { project: RailProject; refetch: () => unknown; class?: string }) {
-  const run = (op: string) =>
-    api
-      .action(ManageAction, { url: props.project.url, op: op as RailOp })
-      .then(() => props.refetch())
-      .catch((error: unknown) =>
-        notify({
-          level: 'error',
-          message: `${props.project.name}: ${errorMessage(error)}`,
-        }),
-      )
-  return (
-    <DropdownMenu modal={false} onAction={run}>
-      <DropdownMenuTrigger
-        aria-label={`Actions for ${props.project.name}`}
-        class={cn(
-          'grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-accent data-open:text-foreground',
-          props.class,
-        )}
-      >
-        <Ellipsis aria-hidden="true" class="size-4" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" class="min-w-52">
-        <Show when={props.project.warm}>
-          {(warm) => (
-            <DropdownMenuItem class="text-[12.5px]" value={warm().on ? 'warm-off' : 'warm-on'}>
-              <FlameIcon aria-hidden="true" />
-              {warm().on ? 'Turn warm off' : 'Turn warm on'}
-            </DropdownMenuItem>
-          )}
-        </Show>
-        <DropdownMenuItem class="text-[12.5px]" value="compact-off">
-          <FoldVerticalIcon aria-hidden="true" />
-          Compact and turn warm off
-        </DropdownMenuItem>
-        <DropdownMenuItem class="text-[12.5px]" value="dream">
-          <MoonIcon aria-hidden="true" />
-          Dream
-        </DropdownMenuItem>
-        <Show
-          when={props.project.armed}
-          fallback={
-            <DropdownMenuItem class="text-[12.5px]" value="dream-sleep">
-              <MoonStarIcon aria-hidden="true" />
-              Dream and fall asleep
-            </DropdownMenuItem>
-          }
-        >
-          <DropdownMenuItem class="text-[12.5px]" value="disarm">
-            <MoonStarIcon aria-hidden="true" />
-            Stay in this chapter
-          </DropdownMenuItem>
-        </Show>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
 }
 
 /**
@@ -404,47 +328,25 @@ const blockName = (projects: RailProject[]) => projects[0].group ?? projects[0].
 const clock = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
-type Heat = 'warm' | 'cold' | 'off' | 'failed'
+const isCacheWarm = (project: RailProject, now: number) =>
+  project.contextAt !== undefined && project.contextAt + TTL > now
 
-/** Keep-warm at a glance, as its own `warm` chip shows it: amber while warm, dimmed while off, red after a failed ping. */
-function heat(warm: RailWarm, now: number): Heat {
-  if (warm.error !== undefined) return 'failed'
-  if (!warm.on) return 'off'
-  return warm.lastRequest !== undefined && warm.lastRequest + TTL > now ? 'warm' : 'cold'
+/** "Warm until 14:52" or "Cold since 13:10"; empty while the project's context is unknown. */
+function warmLine(project: RailProject, now: number) {
+  if (project.contextAt === undefined) return ''
+  const until = clock(project.contextAt + TTL)
+  return isCacheWarm(project, now) ? `Warm until ${until}` : `Cold since ${until}`
 }
 
-function warmLine(warm: RailWarm, now: number) {
-  const state = heat(warm, now)
-  if (state === 'failed') return `Ping failed: ${warm.error}`
-  if (state === 'off') return 'Keep warm off'
-  if (state === 'warm') return `Warm until ${clock(warm.lastRequest! + TTL)}`
-  return warm.lastRequest === undefined
-    ? 'On · cold'
-    : `On · cold since ${clock(warm.lastRequest + TTL)}`
-}
-
-const heatColor: Record<Heat, string> = {
-  warm: 'text-amber-500',
-  cold: 'text-muted-foreground',
-  off: 'text-muted-foreground/30',
-  failed: 'text-red-500',
-}
-
-/** The flame in a tile's bottom-right corner; the question badge keeps the top-right one. */
-function Flame(props: { warm?: RailWarm; now: number; class?: string }) {
+/** The flame in a tile's bottom-right corner, while @ultimate's prompt cache is warm; the question badge keeps the top-right one. */
+function Flame(props: { project: RailProject; now: number; class?: string }) {
   return (
-    <Show when={props.warm}>
-      {(warm) => {
-        const state = () => heat(warm(), props.now)
-        return (
-          <FlameIcon
-            aria-label={warmLine(warm(), props.now)}
-            class={cn('size-2.5', heatColor[state()], props.class)}
-            data-keep-warm={state()}
-            fill={state() === 'warm' || state() === 'failed' ? 'currentColor' : 'none'}
-          />
-        )
-      }}
+    <Show when={isCacheWarm(props.project, props.now)}>
+      <FlameIcon
+        aria-label={warmLine(props.project, props.now)}
+        class={cn('size-2.5 text-amber-500', props.class)}
+        fill="currentColor"
+      />
     </Show>
   )
 }
@@ -511,53 +413,6 @@ function waitingHint(project: RailProject, now: number) {
   return `${project.waiting} waiting · newest ${age}`
 }
 
-/**
- * The tile's top-left corner: a moon while Dream and fall asleep is armed, a dot once the project fell asleep into a
- * chapter the user has not opened yet.
- */
-function Sleep(props: { project: RailProject; class?: string }) {
-  return (
-    <Show
-      when={props.project.armed}
-      fallback={
-        <Show when={props.project.fresh}>
-          {(fresh) => (
-            <span
-              aria-label={`New chapter ${fresh().number} · ${fresh().chapter}`}
-              class={cn(
-                'absolute -top-0.5 -left-0.5 size-2 rounded-full bg-brand ring-2 ring-sidebar',
-                props.class,
-              )}
-              data-chapter-fresh={fresh().chapter}
-              title={`Fell asleep into chapter ${fresh().number} · ${fresh().chapter}`}
-            />
-          )}
-        </Show>
-      }
-    >
-      <span
-        aria-label="Falls asleep after the dream"
-        class={cn(
-          'absolute -top-1 -left-1 flex size-3.5 items-center justify-center rounded-full bg-sidebar',
-          props.class,
-        )}
-        data-dream-armed
-        title="Falls asleep after the dream"
-      >
-        <MoonIcon class="size-2.5 text-brand" fill="currentColor" />
-      </span>
-    </Show>
-  )
-}
-
-/** The hover line's prefix for the same state. */
-const sleepLine = (project: RailProject) =>
-  project.armed
-    ? 'falls asleep after the dream · '
-    : project.fresh
-      ? `new chapter ${project.fresh.number} · `
-      : ''
-
 function Badge(props: { count?: number; class?: string | false; stale?: boolean; hint?: string }) {
   return (
     <Show when={props.count}>
@@ -579,14 +434,12 @@ function Badge(props: { count?: number; class?: string | false; stale?: boolean;
 }
 
 /**
- * A row: the 32px tile with @ultimate's context size under it, which the collapsed rail shows, then the name, keep-warm
- * line and ⋯ menu the hover reveals.
+ * A row: the 32px tile with @ultimate's context size under it, which the collapsed rail shows, then the name and cache line the hover reveals.
  */
 function Row(props: {
   project: RailProject
   now: number
   leaving: ReturnType<typeof useLeaving>
-  refetch: () => unknown
   rising?: boolean
 }) {
   const project = () => props.project
@@ -615,8 +468,7 @@ function Row(props: {
         rel={rel(project())}
         target={target(project())}
         title={
-          project().warm?.error ??
-          (project().remote ? `Opens in a new tab (on ${project().remote})` : undefined)
+          project().remote ? `Opens in a new tab (on ${project().remote})` : undefined
         }
       >
         <span class={cn('flex shrink-0 flex-col items-center', compact() ? 'w-7' : 'w-10')}>
@@ -641,15 +493,14 @@ function Row(props: {
               class={props.rising && 'animate-pulse ring-4 ring-warning/50'}
               stale={stale(project(), props.now)}
             />
-            <Sleep project={project()} />
             <Show when={project().busy || project().paused}>
               <span class="absolute -bottom-0.5 -left-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar">
                 <Spinner busy={project().busy} paused={project().paused} />
               </span>
             </Show>
-            <Show when={project().warm}>
+            <Show when={isCacheWarm(project(), props.now)}>
               <span class="absolute -right-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar">
-                <Flame now={props.now} warm={project().warm} />
+                <Flame now={props.now} project={project()} />
               </span>
             </Show>
           </span>
@@ -686,30 +537,17 @@ function Row(props: {
             </Show>
           </span>
           <span
-            class={cn(
-              'block truncate font-mono text-[10px]',
-              project().warm && heat(project().warm!, props.now) === 'failed'
-                ? 'text-red-500'
-                : 'text-muted-foreground',
-            )}
+            class="block truncate font-mono text-[10px] text-muted-foreground"
           >
-            {sleepLine(project())}
             {project().paused
               ? 'paused · '
               : project().busy
                 ? `working · ${project().busy === 1 ? '1 agent' : `${project().busy} agents`} · `
                 : ''}
-            {project().warm ? warmLine(project().warm!, props.now) : 'Keep warm unknown'}
+            {warmLine(project(), props.now)}
           </span>
         </span>
       </a>
-      <Show when={!project().remote}>
-        <ProjectMenu
-          class="hidden group-hover/rail:grid group-has-data-open/rail:grid group-has-[:focus-visible]/rail:grid"
-          project={project()}
-          refetch={props.refetch}
-        />
-      </Show>
     </div>
   )
 }
@@ -733,7 +571,7 @@ function Heading(props: { name: string; first: boolean }) {
 
 const [switcher, setSwitcher] = createSignal(false)
 
-/** "2 questions", "working · 3 agents", then the keep-warm line: the rail's own words for one project. */
+/** "2 questions", "working · 3 agents", then the cache line: the rail's own words for one project. */
 function statusLine(project: RailProject, now: number) {
   const parts = [
     project.waiting ? `${project.waiting} ${project.waiting === 1 ? 'question' : 'questions'}` : '',
@@ -742,8 +580,7 @@ function statusLine(project: RailProject, now: number) {
       : project.busy
         ? `working · ${project.busy === 1 ? '1 agent' : `${project.busy} agents`}`
         : '',
-    sleepLine(project).replace(/ · $/, ''),
-    project.warm ? warmLine(project.warm, now) : 'Keep warm unknown',
+    warmLine(project, now),
   ]
   return parts.filter(Boolean).join(' · ')
 }
@@ -787,15 +624,14 @@ function SwitcherRow(props: {
             project={project()}
           />
           <Face project={project()} />
-          <Sleep project={project()} />
           <Show when={project().busy || project().paused}>
             <span class="absolute -bottom-0.5 -left-0.5 flex size-3.5 items-center justify-center rounded-full bg-background">
               <Spinner busy={project().busy} paused={project().paused} />
             </span>
           </Show>
-          <Show when={project().warm}>
+          <Show when={isCacheWarm(project(), props.now)}>
             <span class="absolute -right-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-background">
-              <Flame now={props.now} warm={project().warm} />
+              <Flame now={props.now} project={project()} />
             </span>
           </Show>
         </span>
@@ -807,12 +643,7 @@ function SwitcherRow(props: {
             </Show>
           </span>
           <span
-            class={cn(
-              'block font-mono text-[11px] break-words',
-              project().warm && heat(project().warm!, props.now) === 'failed'
-                ? 'text-red-500'
-                : 'text-muted-foreground',
-            )}
+            class="block font-mono text-[11px] break-words text-muted-foreground"
           >
             {statusLine(project(), props.now)}
           </span>
@@ -906,10 +737,10 @@ function Switcher(props: {
 
 /**
  * The rail keeps its 44px column in the layout; on hover (or keyboard focus) its panel widens over the app to show
- * names, machines and keep-warm, and narrows again when the pointer leaves.
+ * names, machines and cache warmth, and narrows again when the pointer leaves.
  */
 function Rail() {
-  const { projects, refetch } = useProjects()
+  const { projects } = useProjects()
   useMarkSeen()
   const viewport = useViewport()
   const sidebar = useRegionOpen('sidebar')
@@ -970,9 +801,9 @@ function Rail() {
                           hint={waitingHint(project(), now())}
                           stale={stale(project(), now())}
                         />
-                        <Show when={project().warm}>
+                        <Show when={isCacheWarm(project(), now())}>
                           <span class="absolute -right-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar">
-                            <Flame now={now()} warm={project().warm} />
+                            <Flame now={now()} project={project()} />
                           </span>
                         </Show>
                       </>
@@ -998,14 +829,9 @@ function Rail() {
                 <Show when={home()}>
                   {(project) => (
                     <span
-                      class={cn(
-                        'block truncate font-mono text-[10px]',
-                        project().warm && heat(project().warm!, now()) === 'failed'
-                          ? 'text-red-500'
-                          : 'text-muted-foreground',
-                      )}
+                      class="block truncate font-mono text-[10px] text-muted-foreground"
                     >
-                      {project().warm ? warmLine(project().warm!, now()) : 'Keep warm unknown'}
+                      {warmLine(project(), now())}
                     </span>
                   )}
                 </Show>
@@ -1034,7 +860,6 @@ function Rail() {
                       leaving={leaving}
                       now={now()}
                       project={project()}
-                      refetch={refetch}
                       rising={order.rising(project())}
                     />
                   )}
