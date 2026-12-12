@@ -117,7 +117,7 @@ async function details(url: string) {
     ...(typeof busy === 'number' ? { busy } : {}),
     ...(pause?.paused ? { paused: true } : {}),
     ...(context?.tokens === undefined ? {} : { tokens: context.tokens }),
-    ...(context?.at === undefined ? {} : { contextAt: context.at }),
+    ...(context?.at ? { contextAt: context.at } : {}),
     open: questions?.map((m) => m.id),
   }
 }

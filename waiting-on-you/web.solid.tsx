@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { createEffect, createMemo, mapArray } from 'solid-js'
+import { createEffect, createMemo, mapArray, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
 import { Button } from '@/components/ui/button.solid.tsx'
@@ -62,7 +62,7 @@ function useInboxItems() {
     () => owed().map((item) => item.key),
     (key) => {
       const item = createMemo(() => owed().find((each) => each.key === key))
-      const pane = <KeyPane item={item()!} />
+      const pane = <Show when={item()}>{(entry) => <KeyPane item={entry()} />}</Show>
       return () => {
         const entry = item()
         if (!entry) return undefined

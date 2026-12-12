@@ -283,9 +283,9 @@ function useOrder(projects: () => RailProject[]) {
 /** The question open in this project's Inbox counts as seen, so the rail stops sending the user to it. */
 function useMarkSeen() {
   const surface = useSurface()
-  const [selected] = useUiState<{ key?: string } | null>('ext.inbox.selected', null)
+  const [selected] = useUiState<{ key?: string } | null>('ext.board.selected', null)
   createEffect(
-    () => (surface() === 'inbox' ? /^message:(\d+)$/.exec(selected()?.key ?? '')?.[1] : undefined),
+    () => (surface() === 'board' ? /^message:(\d+)$/.exec(selected()?.key ?? '')?.[1] : undefined),
     (id) => {
       if (id) api.action(SeenAction, { message: Number(id) }).catch(() => {})
     },
@@ -539,12 +539,16 @@ function Row(props: {
           <span
             class="block truncate font-mono text-[10px] text-muted-foreground"
           >
-            {project().paused
-              ? 'paused · '
-              : project().busy
-                ? `working · ${project().busy === 1 ? '1 agent' : `${project().busy} agents`} · `
-                : ''}
-            {warmLine(project(), props.now)}
+            {[
+              project().paused
+                ? 'paused'
+                : project().busy
+                  ? `working · ${project().busy === 1 ? '1 agent' : `${project().busy} agents`}`
+                  : '',
+              warmLine(project(), props.now),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </span>
         </span>
       </a>
