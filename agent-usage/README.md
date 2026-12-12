@@ -7,3 +7,5 @@ The server's `usage` action reads each conversation's agent once and keeps it in
 It provides the `subagents.mark` point, which the Agents panel renders at the end of each definition row. Upstream v2 has no such point yet, so on v2 the number shows only where a clone adds it.
 
 Personal extension: lives in `~/.ultimate/extensions/agent-usage/`, shows in every project. Turn it off with `{ "extensions": { "disable": ["agent-usage"] } }`.
+
+**On Ultimate v2:** upstream v2 has no `subagents.mark` point, so this count shows nowhere. At the v2 cutover, add `"agent-usage"` to `extensions.disable` in `~/.ultimate/settings.json`. Keep this folder.
