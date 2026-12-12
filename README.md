@@ -6,6 +6,7 @@ changes Ultimate itself.
 
 | Extension                         | What it does                                                                                       |
 | --------------------------------- | -------------------------------------------------------------------------------------------------- |
+| [atlas](atlas)                    | Atlas app: the project's code map; open boxes in place, ask about any box in a panel beside it.   |
 | [docs](docs)                      | Docs app: the repo's Markdown and PDFs and the project's reports; edit, add, delete, comment.  |
 | [ephemeral](ephemeral)            | An `ephemeral` tool: a throwaway agent runs one task in a bwrap sandbox that is deleted afterwards. |
 | [project-rail](project-rail)      | A rail of tiles at the window's left edge, one per running Ultimate project, grouped by machine.   |
