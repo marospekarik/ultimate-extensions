@@ -1,6 +1,6 @@
 Chat directly with Antigravity through Google's official Agent Client Protocol (ACP) server.
 
-Install the Antigravity CLI and run `agy acp --login` or `agy` interactively once. Enable `acp` in Ultimate's Extensions tab. Open the model picker and find **Antigravity** under **acp**. Enter opens a conversation in the project; **worktree** opens it in a new worktree.
+Install the Antigravity CLI and run `agy acp --login` or `agy` interactively once. Enable `acp` in Ultimate's Extensions tab. In ⌘K, **Start Antigravity** opens a conversation in the project, and **Start Antigravity in a new worktree** opens it in a new worktree.
 
 [Google's Antigravity terms](https://antigravity.google/terms), §6 (rewritten around November 30, 2026), say that “running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with a third-party user interface (e.g., via agent client protocol), calling it as a tool or subagent from another harness, …, or configuring it through supported customization and extension mechanisms (such as custom agents, MCP servers, …)—is permitted”. The composer uses `agy acp` for person-attributed controls; agents use the `antigravity` tool to drive ACP conversations. The CLI owns its login and history. Ultimate sends no system prompt or transcript history and does not read credentials. On Tailscale, the composer controls only accept the machine owner's login.
 

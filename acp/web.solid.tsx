@@ -1,5 +1,5 @@
 import { Bot, ChevronDown, ShieldQuestion, Square } from '@lucide/solid'
-import { createMemo, For, Show } from 'solid-js'
+import { For, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { Message, MessageContent } from '@/components/ai/message.solid.tsx'
 import { Reasoning } from '@/components/ai/reasoning.solid.tsx'
@@ -28,7 +28,6 @@ import {
   showSurface,
   switchConversation,
   ToolCallBlock,
-  useAction,
   useConversationId,
   useDoc,
   writerNow,
@@ -39,10 +38,8 @@ import type { ConversationId } from '@earendil-works/pi-durable'
 import type { ToolCall } from '@earendil-works/pi-ai'
 import { parseConversationId } from '@/../../lib/ids.shared.ts'
 import { SpeakerBadge } from './badge.solid.tsx'
-import { PickerRows } from '@/../../extensions/models/ui.solid.tsx'
 import { AntigravityMark } from './mark.solid.tsx'
 import {
-  AvailableAction,
   CancelAction,
   ConfigAction,
   PermitAction,
@@ -308,39 +305,17 @@ async function start(isolated: boolean) {
   })
 }
 
-export function agentRows(input: () => { query: string }) {
-  const availability = useAction(AvailableAction)
-  return createMemo(() => {
-    const terms = input().query.toLowerCase().split(/\s+/).filter(Boolean)
-    if (!terms.every((term) => 'antigravity acp agy'.includes(term))) return undefined
-    const installed = availability.data()
-    return {
-      group: 'acp',
-      rows: [
-        {
-          value: 'acp/antigravity',
-          title: 'Antigravity',
-          icon: AntigravityMark,
-          detail:
-            installed === undefined
-              ? 'Checking for agy…'
-              : installed
-                ? 'Enter to start · agy acp'
-                : 'Install agy to start',
-          disabled: installed !== true,
-          confirm: 'Start an Antigravity composer chat',
-          activate: () => start(false),
-          worktree: { title: 'Start Antigravity in a new worktree', activate: () => start(true) },
-        },
-      ],
-    }
-  })
-}
-
 export default defineWebExtension({
   composer: AcpComposer,
   slots: { 'transcript.end': [LiveTail] },
   commands: [
+    { id: 'acp.start', title: 'Start Antigravity', group: 'acp', run: () => start(false) },
+    {
+      id: 'acp.start-worktree',
+      title: 'Start Antigravity in a new worktree',
+      group: 'acp',
+      run: () => start(true),
+    },
     {
       id: 'acp.stop',
       title: 'Stop Antigravity',
@@ -358,8 +333,5 @@ export default defineWebExtension({
       run: ({ conversationId }) => api.action(CancelAction, null, { conversationId }),
     },
   ],
-  provides: [
-    provide(PickerRows, agentRows),
-    provide(EmptyTranscript, AcpEmpty),
-  ],
+  provides: [provide(EmptyTranscript, AcpEmpty)],
 })
