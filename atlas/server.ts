@@ -43,10 +43,10 @@ async function model(ctx: ActionContext) {
 }
 
 async function newCommits(ctx: ActionContext, data: string) {
-  const head = (JSON.parse(data) as { history?: { commits?: { h: string }[] } }).history?.commits?.[0]?.h
+  const head = (JSON.parse(data) as { history?: { commits?: { h: string }[] } }).history?.commits?.at(-1)?.h
   if (!head) return undefined
   try {
-    return Number((await ctx.exec('git', ['rev-list', '--count', `${head}..HEAD`])).stdout.trim())
+    return Number((await ctx.exec('git', ['rev-list', '--count', `${head}..HEAD`], { cwd: ctx.host.projectRoot })).stdout.trim())
   } catch (error) {
     console.warn('atlas: cannot count commits since the map', error)
     return undefined

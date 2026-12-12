@@ -40,7 +40,7 @@ function Frame(props: { page: string }) {
   const srcdoc = createMemo(() => {
     const seed = { ...untrack(store) };
     seed["atlas:theme"] ??= document.documentElement.classList.contains("dark") ? "dark" : "light";
-    return props.page.replace("/*__STORE__*/{}", () => JSON.stringify(seed).replace(/</g, "\\u003c"));
+    return props.page.replace(/\/\*__STORE__\*\/\{\}(?![\s\S]*\/\*__STORE__\*\/)/, () => JSON.stringify(seed).replace(/</g, "\\u003c"));
   });
 
   const answer = (id: number, reply: { result?: unknown; error?: string }) =>
@@ -78,7 +78,7 @@ function Frame(props: { page: string }) {
   onSettled(() => {
     const listen = (event: MessageEvent) => {
       const call = event.data as FrameCall | null;
-      if (!frame || event.source !== frame.contentWindow || typeof call?.atlas !== "number") return;
+      if (!frame?.contentWindow || event.source !== frame.contentWindow || typeof call?.atlas !== "number") return;
       handle(call).then(
         (result) => call.atlas && answer(call.atlas, { result }),
         (error: unknown) => {
@@ -103,9 +103,11 @@ function Frame(props: { page: string }) {
 }
 
 function Empty(props: { model: boolean; onRebuild: () => Promise<unknown> }) {
+  const viewport = useViewport();
   const start = async () => {
     await api.submit(MAP_PROMPT, "followUp", ROOT);
     switchConversation(ROOT);
+    if (viewport() !== "desktop") showSurface("agent");
   };
   return (
     <div class="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
@@ -126,7 +128,7 @@ function Empty(props: { model: boolean; onRebuild: () => Promise<unknown> }) {
 }
 
 function Atlas() {
-  const map = useAction(MapAction, null, { focus: true });
+  const map = useAction(MapAction, null, { conversation: ROOT, focus: true });
   const viewport = useViewport();
   const now = useNow(60_000);
   const ok = () => {
