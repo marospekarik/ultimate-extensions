@@ -23,7 +23,7 @@ test('relay: tool call asks @ultimate, answer is spoken, GoAway resumes with the
     () => { const s = new Fake(); sockets.push(s); return s },
     'tok',
     { model: 'models/gemini-4-live' },
-    { play() {}, flush() {}, ask: (r) => asked.push(r), phase: (p) => phases.push(p), fail: assert.fail },
+    { play() {}, flush() {}, ask: (r) => asked.push(r), status: async () => ({}), phase: (p) => phases.push(p), fail: assert.fail },
     { set: (() => 0) as never, clear: (() => {}) as never },
   )
   const [first] = sockets
@@ -41,6 +41,18 @@ test('relay: tool call asks @ultimate, answer is spoken, GoAway resumes with the
   sockets[1].onopen?.()
   assert.deepEqual(sockets[1].sent[0].setup.sessionResumption, { handle: 'h1' })
   assert.equal(phases.at(-1), 'sent')
+})
+
+test('get_status is answered from the summary and asks nothing', async () => {
+  const socket = new Fake()
+  const asked: string[] = []
+  startLive(() => socket, 'tok', {}, {
+    play() {}, flush() {}, ask: (r) => asked.push(r), status: async () => ({ count: 2 }), phase() {}, fail: assert.fail,
+  }, { set: (() => 0) as never, clear: (() => {}) as never })
+  socket.say({ toolCall: { functionCalls: [{ id: 's1', name: 'get_status' }] } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(socket.sent[0].toolResponse.functionResponses[0], { id: 's1', name: 'get_status', response: { result: { count: 2 } } })
+  assert.deepEqual(asked, [])
 })
 
 test('a quota close names the limit', () => {

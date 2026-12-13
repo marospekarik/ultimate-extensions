@@ -16,7 +16,7 @@ import { openAudio } from './audio.ts'
 import type { Audio } from './audio.ts'
 import { startLive } from './live.ts'
 import type { Phase } from './live.ts'
-import { TokenAction } from './refs.ts'
+import { SummaryAction, TokenAction } from './refs.ts'
 
 const LABEL: Record<Phase, string> = {
   connecting: 'Connecting…',
@@ -79,6 +79,10 @@ function Talk() {
           const entries = getEntries()
           asked = { id, after: entries.at(-1)?.id ?? 0 }
           void api.submit(request, 'followUp', id).catch((error) => fail(errorMessage(error)))
+        },
+        async status() {
+          const { digest, digestCount, jots, projects, ...status } = await api.action(SummaryAction, null, { conversationId: ROOT })
+          return status
         },
         phase: (next) => (next === 'ended' ? stop() : setPhase(next)),
         fail,

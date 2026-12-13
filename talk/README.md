@@ -1,5 +1,5 @@
 Talk: speak to @ultimate in real time. Gemini 4 Live is only the voice. It relays each request to the shown
-conversation as a normal typed message, and speaks a short form of @ultimate's final answer. It decides nothing.
+conversation as a normal typed message, and speaks a short form of @ultimate's final answer. It decides nothing. It also answers status questions across projects itself (`get_status`, read only, the phone widget summary).
 
 - **Key:** `GEMINI_API_KEY` in ⌘K → Secrets (the free tier works; Google may train on the audio). The server makes a
   one-use ephemeral token locked to the setup, so the key never reaches the page.

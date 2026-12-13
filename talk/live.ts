@@ -1,4 +1,4 @@
-import { ASK_TOOL } from './setup.ts'
+import { ASK_TOOL, STATUS_TOOL } from './setup.ts'
 
 export const WS =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token='
@@ -23,6 +23,8 @@ export type Hooks = {
   flush(): void
   /** Gemini heard a request for @ultimate. */
   ask(request: string): void
+  /** The cross-project summary, read only. */
+  status(): Promise<unknown>
   phase(phase: Phase): void
   /** Ends the session with a message for the user. */
   fail(message: string): void
@@ -97,6 +99,14 @@ export function startLive(
       old.close()
     }
     for (const call of message.toolCall?.functionCalls ?? []) {
+      if (call.name === STATUS_TOOL) {
+        touch()
+        hooks.status().then(
+          (result) => send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name, response: { result } }] } }),
+          (error: Error) => end(`Status failed: ${error.message}`),
+        )
+        continue
+      }
       if (call.name !== ASK_TOOL) continue
       waiting = true
       touch()
