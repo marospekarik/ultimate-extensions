@@ -41,6 +41,9 @@ const distinct = ({ title, text, url }: NativeShare) =>
 
 async function receive() {
   const share = await native.takeShare()
+  const url = new URL(location.href)
+  url.searchParams.delete('share')
+  history.replaceState(history.state, '', url)
   if (!share) throw new Error('The shared content is gone')
   const files = await Promise.all(
     share.files.map(async ({ name, type, path }) => {
@@ -64,6 +67,8 @@ async function receive() {
   document.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true }))
 }
 
+const shared = new URLSearchParams(location.search).get('share') === 'native'
+
 function NativeBridge() {
   const closed = useDocOf(() => ROOT, ClosedDoc)
   createEffect(
@@ -77,11 +82,7 @@ function NativeBridge() {
       .info()
       .then(({ capabilities }) => {
         if (capabilities.includes('push')) register().catch(warn('Push registration'))
-        const url = new URL(location.href)
-        if (url.searchParams.get('share') !== 'native' || !capabilities.includes('share')) return
-        url.searchParams.delete('share')
-        history.replaceState(history.state, '', url)
-        receive().catch(warn('Shared content'))
+        if (shared && capabilities.includes('share')) receive().catch(warn('Shared content'))
       })
       .catch(warn('Native app'))
   })
