@@ -22,7 +22,7 @@ export type Credits = { left: number; total?: number; until?: number }
 export type Today = { requests: number; usd?: number; input?: number; cached?: number; output?: number }
 
 export type Plan = {
-  id: 'antigravity' | 'claude' | 'codex' | 'ollama'
+  id: 'antigravity' | 'claude' | 'codex' | 'ollama' | 'openai'
   name: string
   /** What the plan is, under the name. */
   detail: string
@@ -34,6 +34,8 @@ export type Plan = {
   notes: string[]
   credits?: Credits
   today?: Today
+  /** OpenAI's API spend in dollars: this month's total against the budget, and today's. */
+  spend?: { month: number; today: number; budget: number }
   /** Why there are no numbers, when that is known: no key, a rejected key, an unreachable endpoint. */
   problem?: string
   /** The problem is a 429's pause of the usage check, not a fault: the card shows it muted. */

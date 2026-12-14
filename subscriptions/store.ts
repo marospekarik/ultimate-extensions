@@ -10,6 +10,7 @@ import type { Snapshot as AntigravitySnapshot } from './antigravity.ts'
 import type { RateLimitInfo } from './anthropic.ts'
 import type { Snapshot as CodexSnapshot } from './codex.ts'
 import type { Snapshot } from './ollama.ts'
+import type { Snapshot as OpenaiSnapshot } from './openai.ts'
 
 export type Stored = {
   /** Claude's newest reading, from a response's diagnostic or the usage endpoint, whichever is newer. */
@@ -27,6 +28,10 @@ export type Stored = {
   codex?: CodexSnapshot
   /** Why the last ChatGPT request failed, and when; after a 429, `until` and `wait` as for Claude. */
   codexProblem?: { at: number; problem: string; until?: number; wait?: number }
+  /** OpenAI's last good cost reading; a failure leaves it in place. */
+  openai?: OpenaiSnapshot
+  /** Why the last OpenAI request failed, and when; after a 429, `until` and `wait` as for Claude. */
+  openaiProblem?: { at: number; problem: string; until?: number; wait?: number }
   /** Antigravity's last good reading; a failure leaves it in place. */
   antigravity?: AntigravitySnapshot
   /** Why the last `agy usage` failed, and when. */
