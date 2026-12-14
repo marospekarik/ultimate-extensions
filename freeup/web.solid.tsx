@@ -73,7 +73,7 @@ function Panel() {
                         <span class="min-w-0 truncate text-foreground/90">{item().label}</span>
                         <span class="ml-auto shrink-0 text-[11px] text-muted-foreground">{size(item().mb)}</span>
                       </span>
-                      <span class="block truncate text-[10.5px] text-muted-foreground/70">Start again: {item().restart}</span>
+                      <span class="block text-[10.5px] break-all text-muted-foreground/70">Start again: {item().restart}</span>
                       <Show when={item().warning}>
                         <span class="flex items-center gap-1 text-[11px] text-warning">
                           <TriangleAlert class="size-3" />
