@@ -23,6 +23,7 @@ const css = `
 @media (max-width: 1023.98px) {
   [data-ui='titlebar'],
   [data-ui='conversation-header'] { display: none }
+  .fixed.inset-0.z-40:has(> aside) { z-index: 50 }
   .safe-area { padding-top: calc(env(safe-area-inset-top) + ${TOP}); padding-bottom: calc(env(safe-area-inset-bottom) + ${BAR}) }
   [data-ui='status-line'] {
     position: fixed; inset: 0 0 auto 0; z-index: 40; box-sizing: content-box;
