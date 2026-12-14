@@ -1,5 +1,12 @@
 The **Atlas** app: the project's code map, from [Atlas](https://github.com/papapitufo/atlas) (MIT), with quick answers about any box.
 
+## Install
+
+1. Clone the extensions into your Ultimate home: `git clone https://github.com/marospekarik/ultimate-extensions ~/.ultimate/extensions`. If you already have the clone, `git pull` it.
+2. Link the bundled skill, so agents can map a project: `mkdir -p ~/.ultimate/skills && ln -s ~/.ultimate/extensions/atlas/skill ~/.ultimate/skills/atlas`.
+
+Nothing else is needed: the viewer, the builder and elkjs are in `skill/`, and the extension reloads by itself. The skill is a copy of [papapitufo/atlas](https://github.com/papapitufo/atlas) (MIT, see `skill/LICENSE`) at commit 4f911c3, with a few local builder fixes and elkjs 0.9.3 (EPL-2.0, see `skill/vendor/`). Atlas is the work of its authors; this extension only shows it inside Ultimate.
+
 ## Use
 
 - Open the **Atlas** tab, or ⌘K **Open the code map**. The map is the project's `.atlas/atlas.html`. Double-click a box to open it in place.
@@ -10,7 +17,7 @@ The **Atlas** app: the project's code map, from [Atlas](https://github.com/papap
 
 ## How it works
 
-- The viewer is the pinned `viewer.html` of the `atlas` skill (`~/.ultimate/skills/atlas`, a link into `~/.ultimate/vendor/atlas`; read its `PINNED.md`). `page.ts` serves it in an `<iframe srcdoc sandbox="allow-scripts allow-forms">`, with no `allow-same-origin`. Its CSP is `default-src 'none'` and `form-action 'none'`, so it loads nothing from the network: elkjs comes inline from the skill's `vendor/elk.bundled.js`, and the Google Fonts are dropped.
+- The viewer is the pinned `viewer.html` of the `atlas` skill (`skill/viewer.html` in this folder). `page.ts` serves it in an `<iframe srcdoc sandbox="allow-scripts allow-forms">`, with no `allow-same-origin`. Its CSP is `default-src 'none'` and `form-action 'none'`, so it loads nothing from the network: elkjs comes inline from `skill/vendor/elk.bundled.js`, and the Google Fonts are dropped.
 - `shim.ts` runs before the viewer and answers it over `postMessage`. The page accepts messages only from that frame.
   - `window.claude.use("sample")` → the `ask` action.
   - `fetch("source.json" | "diffs.json")` → the `file` action.
