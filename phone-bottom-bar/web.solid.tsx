@@ -16,6 +16,7 @@ import {
 const BAR = '2.75rem'
 const TOP = '1.75rem'
 const DISTANCE = 56
+const UP = 40
 const TYPING = 'textarea:focus, input:focus, [contenteditable]:focus'
 
 const css = `
@@ -49,11 +50,25 @@ function Bar() {
         a.title.localeCompare(b.title),
     )
   })
+  let barFrom: { x: number; y: number } | undefined
+  const barStart = (event: TouchEvent) => {
+    barFrom = event.touches.length === 1 ? { x: event.touches[0].clientX, y: event.touches[0].clientY } : undefined
+  }
+  const barMove = (event: TouchEvent) => {
+    if (!barFrom) return
+    const dx = event.touches[0].clientX - barFrom.x
+    const dy = event.touches[0].clientY - barFrom.y
+    if (-dy < UP || Math.abs(dx) > -dy / 2) return
+    barFrom = undefined
+    runCommand('ultimate.palette')
+  }
   return (
     <nav
       class="fixed inset-x-0 bottom-0 z-40 flex items-stretch overflow-x-auto border-t border-border/70 bg-sidebar pb-[env(safe-area-inset-bottom)] [scrollbar-width:none]"
       data-ui="phone-bottom-bar"
-      style={{ height: `calc(${BAR} + env(safe-area-inset-bottom))` }}
+      onTouchMove={barMove}
+      onTouchStart={barStart}
+      style={{ 'touch-action': 'none', height: `calc(${BAR} + env(safe-area-inset-bottom))` }}
     >
       <For each={surfaces()} keyed={(surface) => `${surface.extension}:${surface.id}`}>
         {(surface) => {
