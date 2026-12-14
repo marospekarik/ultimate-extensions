@@ -23,7 +23,7 @@ import {
   useNow,
   useViewport,
 } from "@/sdk/solid";
-import { AskAction, FileAction, MapAction, RebuildAction } from "./refs.ts";
+import { AskAction, BuiltAction, FileAction, MapAction, RebuildAction } from "./refs.ts";
 
 const SURFACE = "atlas";
 const MAP_PROMPT =
@@ -102,13 +102,22 @@ function Frame(props: { page: string }) {
   );
 }
 
+async function startMapping(phone: boolean) {
+  await api.submit(MAP_PROMPT, "followUp", ROOT);
+  switchConversation(ROOT);
+  if (phone) showSurface("agent");
+}
+
+const HIDE_TAB = `[data-surface="${SURFACE}"]:not([aria-current="page"]) { display: none !important }`;
+
+function HideUntilBuilt() {
+  const built = useAction(BuiltAction, null, { conversation: ROOT, every: 5000 });
+  return <Show when={built.data() !== true}><style>{HIDE_TAB}</style></Show>;
+}
+
 function Empty(props: { model: boolean; onRebuild: () => Promise<unknown> }) {
   const viewport = useViewport();
-  const start = async () => {
-    await api.submit(MAP_PROMPT, "followUp", ROOT);
-    switchConversation(ROOT);
-    if (viewport() !== "desktop") showSurface("agent");
-  };
+  const start = () => startMapping(viewport() !== "desktop");
   return (
     <div class="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
       <MapIcon class="size-6 text-muted-foreground" />
@@ -205,6 +214,7 @@ function Atlas() {
 }
 
 export default defineWebExtension({
+  slots: { overlay: [HideUntilBuilt] },
   surfaces: [
     {
       id: SURFACE,
@@ -216,6 +226,11 @@ export default defineWebExtension({
     },
   ],
   commands: [
+    {
+      id: "atlas.build",
+      title: "Build the code map",
+      run: () => startMapping(true),
+    },
     { id: "atlas.open", title: "Open the code map", run: (context) => context.showSurface(SURFACE) },
   ],
 });

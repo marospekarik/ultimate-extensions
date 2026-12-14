@@ -53,7 +53,7 @@ async function newCommits(ctx: ActionContext, data: string) {
   }
 }
 
-export const pollActions = ['map']
+export const pollActions = ['map', 'built']
 
 export const actions = {
   /** null → the frame page for this project's map, or `{ status: 'none' }` before the first build. */
@@ -75,6 +75,11 @@ export const actions = {
       newCommits: await newCommits(ctx, data),
       page: framePage({ viewer, data, title: `${name} atlas`, elk, shim: SHIM, css: CSS }),
     }
+  },
+
+  /** null → whether `.atlas/atlas.html` exists: the tab shows only then. */
+  async built(_args: unknown, ctx: ActionContext) {
+    return Boolean(await exists(join(atlasDir(ctx), 'atlas.html')))
   },
 
   /** `{ name: 'source' | 'diffs' }` → the map's code or commit diffs, as the viewer fetches them. */
