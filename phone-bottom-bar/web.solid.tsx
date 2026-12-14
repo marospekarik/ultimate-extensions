@@ -21,7 +21,10 @@ const css = `
 @media (max-width: 1023.98px) {
   [data-ui='titlebar'],
   [data-ui='conversation-header'] { display: none }
-  .safe-area:not(:has(${TYPING})) { padding-bottom: calc(env(safe-area-inset-bottom) + ${BAR}) }
+  .safe-area { padding-bottom: calc(env(safe-area-inset-bottom) + ${BAR}) }
+}
+@media (max-width: 1023.98px) and (pointer: coarse) {
+  .safe-area:has(${TYPING}) { padding-bottom: 0 }
   body:has(${TYPING}) [data-ui='phone-bottom-bar'] { display: none }
 }`
 
@@ -53,7 +56,7 @@ function Bar() {
             <button
               aria-current={active() ? 'page' : undefined}
               class={cn(
-                'flex min-w-14 flex-1 flex-col items-center justify-center gap-0.5 border-t-2 border-transparent px-2 font-mono text-[0.625rem] lowercase text-muted-foreground outline-none',
+                'flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 border-t-2 border-transparent px-0.5 font-mono text-[0.625rem] lowercase text-muted-foreground outline-none',
                 active() && 'border-t-brand text-foreground',
               )}
               data-surface={surface().id}
