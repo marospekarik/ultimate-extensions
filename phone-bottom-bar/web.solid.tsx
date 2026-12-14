@@ -42,6 +42,7 @@ function Bar() {
     const byId = new Map<string, { id: string; title: string; icon: any; badge?: any; extension: string; version: any; order: number }>()
     for (const { name, extension, version } of extensions())
       for (const surface of extension?.surfaces ?? [])
+        if (surface.id !== 'system')
         byId.set(surface.id, { ...surface, extension: name, version, order: surface.order ?? 0 })
     return [...byId.values()].toSorted(
       (a, b) =>
