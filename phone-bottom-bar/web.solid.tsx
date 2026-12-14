@@ -14,6 +14,7 @@ import {
 } from '@/sdk/solid'
 
 const BAR = '2.75rem'
+const TOP = '1.75rem'
 const DISTANCE = 56
 const TYPING = 'textarea:focus, input:focus, [contenteditable]:focus'
 
@@ -21,7 +22,12 @@ const css = `
 @media (max-width: 1023.98px) {
   [data-ui='titlebar'],
   [data-ui='conversation-header'] { display: none }
-  .safe-area { padding-bottom: calc(env(safe-area-inset-bottom) + ${BAR}) }
+  .safe-area { padding-top: calc(env(safe-area-inset-top) + ${TOP}); padding-bottom: calc(env(safe-area-inset-bottom) + ${BAR}) }
+  [data-ui='status-line'] {
+    position: fixed; inset: 0 0 auto 0; z-index: 40; box-sizing: content-box;
+    height: ${TOP}; margin: 0; padding-top: env(safe-area-inset-top); padding-bottom: 0;
+    border-top-width: 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  }
 }
 @media (max-width: 1023.98px) and (pointer: coarse) {
   .safe-area:has(${TYPING}) { padding-bottom: 0 }
@@ -80,6 +86,15 @@ function Bar() {
           )
         }}
       </For>
+      <button
+        aria-label="Commands"
+        class="flex w-11 shrink-0 items-center justify-center border-t-2 border-transparent font-mono text-base text-muted-foreground outline-none"
+        data-ui="phone-commands"
+        onClick={() => runCommand('ultimate.palette')}
+        type="button"
+      >
+        ⌘
+      </button>
     </nav>
   )
 }
@@ -89,21 +104,18 @@ function PhoneBottomBar() {
   onSettled(() => {
     let from: { x: number; y: number } | undefined
     const start = (event: TouchEvent) => {
-      const target = event.target
-      const inBar = target instanceof Element && target.closest("[data-ui='phone-bottom-bar']")
-      from = event.touches.length === 1 && (inBar || viewport() === 'tablet')
-        ? { x: event.touches[0].clientX, y: event.touches[0].clientY }
-        : undefined
-      if (from && !inBar) (from as any).sideways = true
+      from =
+        event.touches.length === 1 && viewport() === 'tablet'
+          ? { x: event.touches[0].clientX, y: event.touches[0].clientY }
+          : undefined
     }
     const end = (event: TouchEvent) => {
-      const origin = from as ({ x: number; y: number; sideways?: boolean }) | undefined
+      const origin = from
       from = undefined
       if (!origin || event.type === 'touchcancel') return
       const dx = event.changedTouches[0].clientX - origin.x
       const dy = event.changedTouches[0].clientY - origin.y
-      if (-dy > DISTANCE && -dy > Math.abs(dx) * 1.5 && !origin.sideways) runCommand('ultimate.palette')
-      else if (origin.sideways && Math.abs(dx) > DISTANCE * 1.5 && Math.abs(dx) > Math.abs(dy) * 1.5)
+      if (Math.abs(dx) > DISTANCE * 1.5 && Math.abs(dx) > Math.abs(dy) * 1.5)
         dx > 0 ? runCommand('ultimate.sidebar') : openPanel()
     }
     document.addEventListener('touchstart', start, { passive: true })
