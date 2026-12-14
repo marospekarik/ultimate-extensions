@@ -228,9 +228,9 @@ export default defineWebExtension({
   commands: [
     {
       id: "atlas.build",
-      title: "Build the code map",
+      title: "Build the Atlas code map",
       run: () => startMapping(true),
     },
-    { id: "atlas.open", title: "Open the code map", run: (context) => context.showSurface(SURFACE) },
+    { id: "atlas.open", title: "Open the Atlas code map", run: (context) => context.showSurface(SURFACE) },
   ],
 });
