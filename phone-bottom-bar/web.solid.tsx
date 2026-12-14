@@ -1,10 +1,12 @@
 /** @jsxImportSource @solidjs/web */
-import { createMemo, For, Show } from 'solid-js'
+import { createMemo, For, onCleanup, onSettled, Show } from 'solid-js'
 import {
   Contribution,
   ContributedIcon,
   cn,
   defineWebExtension,
+  openPanel,
+  runCommand,
   showSurface,
   useExtensions,
   useSurface,
@@ -12,12 +14,13 @@ import {
 } from '@/sdk/solid'
 
 const BAR = '2.75rem'
+const DISTANCE = 56
 const TYPING = 'textarea:focus, input:focus, [contenteditable]:focus'
 
 const css = `
 @media (max-width: 1023.98px) {
-  [data-ui='surface-tabs'],
-  [data-ui='conversation-header'] > [aria-label='Switch surface'] { display: none }
+  [data-ui='titlebar'],
+  [data-ui='conversation-header'] { display: none }
   .safe-area:not(:has(${TYPING})) { padding-bottom: calc(env(safe-area-inset-bottom) + ${BAR}) }
   body:has(${TYPING}) [data-ui='phone-bottom-bar'] { display: none }
 }`
@@ -80,6 +83,35 @@ function Bar() {
 
 function PhoneBottomBar() {
   const viewport = useViewport()
+  onSettled(() => {
+    let from: { x: number; y: number } | undefined
+    const start = (event: TouchEvent) => {
+      const target = event.target
+      const inBar = target instanceof Element && target.closest("[data-ui='phone-bottom-bar']")
+      from = event.touches.length === 1 && (inBar || viewport() === 'tablet')
+        ? { x: event.touches[0].clientX, y: event.touches[0].clientY }
+        : undefined
+      if (from && !inBar) (from as any).sideways = true
+    }
+    const end = (event: TouchEvent) => {
+      const origin = from as ({ x: number; y: number; sideways?: boolean }) | undefined
+      from = undefined
+      if (!origin || event.type === 'touchcancel') return
+      const dx = event.changedTouches[0].clientX - origin.x
+      const dy = event.changedTouches[0].clientY - origin.y
+      if (-dy > DISTANCE && -dy > Math.abs(dx) * 1.5 && !origin.sideways) runCommand('ultimate.palette')
+      else if (origin.sideways && Math.abs(dx) > DISTANCE * 1.5 && Math.abs(dx) > Math.abs(dy) * 1.5)
+        dx > 0 ? runCommand('ultimate.sidebar') : openPanel()
+    }
+    document.addEventListener('touchstart', start, { passive: true })
+    document.addEventListener('touchend', end)
+    document.addEventListener('touchcancel', end)
+    onCleanup(() => {
+      document.removeEventListener('touchstart', start)
+      document.removeEventListener('touchend', end)
+      document.removeEventListener('touchcancel', end)
+    })
+  })
   return (
     <>
       <style>{css}</style>
