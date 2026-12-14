@@ -1,6 +1,7 @@
 import { readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { defineExtension } from '@earendil-works/pi-durable'
+import { warmAt } from './warm.ts'
 import { basename, extname, join } from 'node:path'
 
 type Project = {
@@ -83,6 +84,19 @@ async function contextOf(url: string): Promise<Context | undefined> {
   }
 }
 
+type Pings = { events: { at: string; data: Record<string, unknown> }[] }
+
+/** When keep-warm last renewed that project's cache or @ultimate last answered; undefined when neither can be read. */
+async function warmOf(url: string, answeredAt: number | undefined) {
+  try {
+    const pings = await call<Pings>(url, 'activity', 'page', { kinds: ['keep-warm.ping'], limit: 20 })
+    return warmAt(answeredAt, pings.events)
+  } catch {
+    // An instance without activity or keep-warm shows only its last answer.
+    return answeredAt
+  }
+}
+
 type Board = {
   messages: { id: number; to: unknown; reply: boolean; state: string; at: number }[]
 }
@@ -102,10 +116,12 @@ async function openQuestions(url: string) {
 
 /** Its open questions, busy count, pause and context, each absent when it could not be read. */
 async function details(url: string) {
-  const [status, pause, context] = await Promise.all([
+  const context = contextOf(url)
+  const [status, pause, contextRead, warm] = await Promise.all([
     action<{ waiting?: number; busy?: number }>(url, 'status', 'status'),
     action<{ paused?: boolean }>(url, 'pause', 'state'),
-    contextOf(url),
+    context,
+    context.then((read) => warmOf(url, read?.at)),
   ])
   const waiting = status?.waiting
   const questions = waiting ? await openQuestions(url) : []
@@ -116,8 +132,8 @@ async function details(url: string) {
     ...(waitingSince === undefined ? {} : { waitingSince }),
     ...(typeof busy === 'number' ? { busy } : {}),
     ...(pause?.paused ? { paused: true } : {}),
-    ...(context?.tokens === undefined ? {} : { tokens: context.tokens }),
-    ...(context?.at ? { contextAt: context.at } : {}),
+    ...(contextRead?.tokens === undefined ? {} : { tokens: contextRead.tokens }),
+    ...(warm ? { contextAt: warm } : {}),
     open: questions?.map((m) => m.id),
   }
 }
