@@ -24,7 +24,9 @@ export function plain(text: string) {
     .trim()
 }
 
-export function withQuote(text: string, quote: { conversation: number; entry: number; author: string; text: string }) {
-  const excerpt = plain(quote.text).slice(0, 140)
-  return `> Replying to #${quote.conversation}/${quote.entry} (${quote.author}): ${excerpt}\n\n${quoted(text)?.rest ?? text}`
+export function header(
+  conversation: number,
+  target: { entry: number; author: string; excerpt: string },
+) {
+  return `> Replying to #${conversation}/${target.entry} (${target.author}): ${target.excerpt}`
 }
