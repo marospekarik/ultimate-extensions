@@ -13,7 +13,6 @@ import { credentialsPath, fetchClaude, notes, report, windows } from './anthropi
 import { fetchAntigravity, installed } from './antigravity.ts'
 import { fetchCodex } from './codex.ts'
 import { fetchOllama } from './ollama.ts'
-import { fetchOpenai } from './openai.ts'
 import { peak } from './peak.ts'
 import { change, read } from './store.ts'
 import type { Stored } from './store.ts'
@@ -21,10 +20,6 @@ import { secret } from './secret.ts'
 import type { Plan, Usage, UsageWindow } from './refs.ts'
 
 const KEY = 'OLLAMA_API_KEY'
-const OPENAI_KEY = 'OPENAI_ADMIN_KEY'
-/** The Costs API is read every 15 minutes at most; spend moves slowly. */
-const OPENAI_POLL = 15 * 60_000
-const OPENAI_BUDGET = 120
 /** Pi's ChatGPT login, the one voice transcribes with and Codex models run on. */
 const LOGIN = 'openai-codex'
 const MINUTE = 60_000
@@ -49,11 +44,6 @@ export const secrets = [
     description: 'Ollama Cloud API key, for cloud usage, balance and credits',
     url: 'https://ollama.com/settings/keys',
   },
-  {
-    name: OPENAI_KEY,
-    description: 'OpenAI Admin key with read access to costs, for the API spend row',
-    url: 'https://platform.openai.com/settings/organization/admin-keys',
-  },
 ]
 
 type Host = {
@@ -71,9 +61,8 @@ type Host = {
 }
 
 type PlanId = Plan['id']
-type Credentials = { keyed: boolean; openaiKeyed: boolean; login: boolean; agy: boolean }
 /** Every plan, in sidebar order when the setting does not name one. */
-const PLANS: PlanId[] = ['claude', 'ollama', 'codex', 'antigravity', 'openai']
+const PLANS: PlanId[] = ['claude', 'ollama', 'codex', 'antigravity']
 
 async function userSettings(userHome: string): Promise<Record<string, unknown>> {
   try {
@@ -94,34 +83,21 @@ async function chosen(host: Host): Promise<PlanId[] | undefined> {
   return plans
 }
 
-/** `subscriptions.openaiBudget` in dollars, the project's over the user's. */
-async function budget(host: Host): Promise<number> {
-  let found = OPENAI_BUDGET
-  for (const layer of [await userSettings(host.userHome), await host.projectSettings()]) {
-    const value = (layer.subscriptions as { openaiBudget?: unknown } | undefined)?.openaiBudget
-    if (typeof value === 'number' && value > 0) found = value
-  }
-  return found
-}
-
-/** Which credentials this machine has: the Ollama and OpenAI keys, Pi's ChatGPT login and the `agy` binary. */
+/** Which credentials this machine has: Ollama's key, Pi's ChatGPT login and the `agy` binary. */
 async function credentials(host: Host) {
   return {
     keyed: (await secret(host.userHome, KEY)) !== undefined,
-    openaiKeyed: (await secret(host.userHome, OPENAI_KEY)) !== undefined,
     login: host.modelRuntime.getProviderAuthStatus(LOGIN).configured,
     agy: await installed(),
   }
 }
 
 /** The plans shown and polled: those the setting names, else those with a credential (or a reading) here. */
-async function visible(host: Host, state: Stored, found: Credentials): Promise<PlanId[]> {
+async function visible(host: Host, state: Stored, found: { keyed: boolean; login: boolean; agy: boolean }): Promise<PlanId[]> {
   const named = await chosen(host)
   if (named) return named
   const claude = state.claude !== undefined || (await access(credentialsPath(host.userHome)).then(() => true, () => false))
-  return PLANS.filter((id) =>
-    id === 'claude' ? claude : id === 'ollama' ? found.keyed : id === 'codex' ? found.login : id === 'openai' ? found.openaiKeyed : found.agy,
-  )
+  return PLANS.filter((id) => (id === 'claude' ? claude : id === 'ollama' ? found.keyed : id === 'codex' ? found.login : found.agy))
 }
 
 let fetching: Promise<void> | undefined
@@ -148,7 +124,7 @@ const backoff = (retryAfter: number | undefined, last: { wait?: number } | undef
 type Failed = { ok: false; problem: string; limited?: boolean; retryAfter?: number }
 
 /** Stores a polled plan's answer: a newer good reading replaces the stored one, a failure keeps it with its reason. */
-function keep<P extends 'ollama' | 'codex' | 'antigravity' | 'openai'>(
+function keep<P extends 'ollama' | 'codex' | 'antigravity'>(
   host: Host,
   plan: P,
   result: { ok: true; snapshot: NonNullable<Stored[P]> } | Failed,
@@ -229,32 +205,6 @@ function askCodex(host: Host): Promise<void> {
   return codexFetching
 }
 
-let openaiFetching: Promise<void> | undefined
-
-/**
- * Asks the Costs API at most every 15 minutes (a failure counts as an attempt), never twice within 20 s, and not
- * while a 429's wait runs; every process on the machine shares the stored reading.
- */
-function askOpenai(host: Host): Promise<void> {
-  if (openaiFetching) return openaiFetching
-  openaiFetching = (async () => {
-    const key = await secret(host.userHome, OPENAI_KEY)
-    if (!key) return
-    const state = await read(host.userHome)
-    const now = Date.now()
-    if (state.openaiProblem?.until !== undefined && now < state.openaiProblem.until) return
-    if (now - Math.max(state.openai?.at ?? 0, state.openaiProblem?.at ?? 0) < OPENAI_POLL) return
-    await keep(host, 'openai', await fetchOpenai(key))
-  })()
-    .catch(() => {
-      // An unreachable endpoint is shown by what is stored: the card keeps the last reading and its age.
-    })
-    .finally(() => {
-      openaiFetching = undefined
-    })
-  return openaiFetching
-}
-
 let agyFetching: Promise<void> | undefined
 let agyAskedAt = 0
 
@@ -325,7 +275,6 @@ function poll(host: Host, state: Stored, shown: PlanId[], due = false) {
   if (shown.includes('ollama') && stale(state.ollama?.at)) void ask(host)
   if (shown.includes('codex') && stale(state.codex?.at)) void askCodex(host)
   if (shown.includes('antigravity') && stale(state.antigravity?.at)) void askAntigravity(host)
-  if (shown.includes('openai')) void askOpenai(host)
 }
 
 /** The shown plans as they stand now. */
@@ -335,7 +284,7 @@ async function plans(host: Host): Promise<Usage> {
   const shown = await visible(host, state, found)
   // A reading older than the poll interval is refreshed in the background; the card shows what is known meanwhile.
   poll(host, state, shown)
-  return assemble(state, shown, found, Date.now(), await budget(host))
+  return assemble(state, shown, found)
 }
 
 /**
@@ -359,9 +308,8 @@ const said = (problem: { problem: string; wait?: number }) =>
 export function assemble(
   state: Stored,
   shown: PlanId[],
-  { keyed, openaiKeyed, login, agy }: Credentials,
+  { keyed, login, agy }: { keyed: boolean; login: boolean; agy: boolean },
   now = Date.now(),
-  openaiBudget = OPENAI_BUDGET,
 ): Usage {
   const claude: Plan = {
     id: 'claude',
@@ -421,27 +369,7 @@ export function assemble(
       : {}),
     ...(agy ? {} : { setup: 'install agy' }),
   }
-  const openai: Plan = {
-    id: 'openai',
-    name: 'OpenAI API',
-    detail: 'pay as you go',
-    windows: [],
-    notes: [],
-    ...(state.openai
-      ? {
-          at: state.openai.at,
-          spend: { month: state.openai.month, today: state.openai.today, budget: openaiBudget },
-        }
-      : {}),
-    ...(openaiKeyed && state.openaiProblem && state.openaiProblem.at > (state.openai?.at ?? 0)
-      ? said(state.openaiProblem)
-      : {}),
-    ...(state.openaiProblem?.until !== undefined && state.openaiProblem.until > now
-      ? { retryAt: state.openaiProblem.until }
-      : {}),
-    ...(openaiKeyed ? {} : { setup: 'add key' }),
-  }
-  const all = { claude, ollama, codex, antigravity, openai }
+  const all = { claude, ollama, codex, antigravity }
   return { plans: shown.map((id) => all[id]), peak: peak(now) }
 }
 
@@ -459,7 +387,6 @@ export const actions = {
       asked('claude') ? askClaude(host, true) : undefined,
       asked('codex') ? askCodex(host) : undefined,
       asked('antigravity') ? askAntigravity(host) : undefined,
-      asked('openai') ? askOpenai(host) : undefined,
     ])
     return plans(host)
   },

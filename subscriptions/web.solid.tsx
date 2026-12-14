@@ -108,18 +108,16 @@ function Bar(props: { used: number; class?: string }) {
 function Reading(props: { plan: Plan }) {
   return (
     <Show
-      when={props.plan.spend ? { used: props.plan.spend.month / props.plan.spend.budget } : binding(props.plan)}
+      when={binding(props.plan)}
       fallback={<span class="shrink-0 font-mono text-[10px] text-muted-foreground/50">—</span>}
     >
       {(most) => (
         <>
           <Bar used={most().used} />
           <span class="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
-            {props.plan.spend
-              ? `$${props.plan.spend.month.toFixed(2)} / $${props.plan.spend.budget}`
-              : props.plan.windows
-                  .map((window) => `${window.label.replace('week', 'wk')} ${percent(window.used)}`)
-                  .join(' · ')}
+            {props.plan.windows
+              .map((window) => `${window.label.replace('week', 'wk')} ${percent(window.used)}`)
+              .join(' · ')}
           </span>
         </>
       )}
@@ -282,23 +280,6 @@ function Card(props: { plan: Plan; peak: Peak; now: number }) {
       <Show when={plan().credits}>
         {(credits) => <CreditsLine credits={credits()} now={props.now} />}
       </Show>
-      <Show when={plan().spend}>
-        {(spend) => (
-          <>
-            <div class="flex items-center gap-2">
-              <span class="w-12 shrink-0 text-muted-foreground">month</span>
-              <Bar class="w-auto flex-1" used={spend().month / spend().budget} />
-              <span class={cn('shrink-0 text-right tabular-nums', tone(spend().month / spend().budget))}>
-                ${spend().month.toFixed(2)} / ${spend().budget}
-              </span>
-            </div>
-            <div class="flex items-baseline gap-2">
-              <span class="w-14 shrink-0 text-muted-foreground">today</span>
-              <span class="min-w-0 flex-1">${spend().today.toFixed(2)}</span>
-            </div>
-          </>
-        )}
-      </Show>
       <Show when={plan().today}>{(today) => <Day today={today()} />}</Show>
       <Show when={plan().id === 'ollama'}>
         <div class="flex flex-col gap-1">
@@ -337,20 +318,20 @@ function Card(props: { plan: Plan; peak: Peak; now: number }) {
           {plan().retryAt !== undefined && ` · next try ${clock(plan().retryAt!)}`}
         </div>
       </Show>
-      <Show when={(plan().id === 'ollama' || plan().id === 'openai') && plan().setup}>
+      <Show when={plan().id === 'ollama' && plan().setup}>
         <Button
           class="h-auto justify-start gap-1.5 rounded-md border border-border/70 px-2 py-1 font-mono text-[10px] font-normal text-foreground hover:bg-accent/50 focus-visible:ring-1 focus-visible:ring-ring"
-          onClick={() => events.emit('secrets:open', { name: plan().id === 'openai' ? 'OPENAI_ADMIN_KEY' : 'OLLAMA_API_KEY' })}
+          onClick={() => events.emit('secrets:open', { name: 'OLLAMA_API_KEY' })}
           size={null}
           variant={null}
         >
           <KeyRoundIcon class="size-3" />
-          Add {plan().id === 'openai' ? 'OPENAI_ADMIN_KEY' : 'OLLAMA_API_KEY'} in Secrets
+          Add OLLAMA_API_KEY in Secrets
         </Button>
       </Show>
       <div class="flex items-center justify-between border-t border-border/60 pt-1.5">
         <span class="truncate pr-2 text-[10px] text-muted-foreground/50">
-          {plan().windows.length > 1 || plan().groups?.length ? 'account-wide' : plan().spend ? 'UTC month' : ''}
+          {plan().windows.length > 1 || plan().groups?.length ? 'account-wide' : ''}
         </span>
         <Button
           aria-label={`Refresh ${plan().name} usage`}
