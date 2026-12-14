@@ -38,3 +38,13 @@ Gives one agent the [last30days](https://github.com/mvanhorn/last30days-skill) r
   `subreddits`. A `SCRAPECREATORS_API_KEY` would restore Reddit search (and add TikTok and Instagram), but the tool
   passes no keys yet.
 - X/Twitter, YouTube, TikTok, Instagram, Bluesky and better web search need keys or extra CLIs, and are off.
+
+## Example
+
+Give an agent the tool in its definition (`addTools: [last30days]`), then ask: "What did people say about sourdough starters in the last two weeks?" The agent calls:
+
+```js
+last30days({ topic: 'sourdough starters', days: 14, sources: ['reddit', 'hackernews'], subreddits: ['Breadit'] })
+```
+
+The report lists ranked clusters of threads with dates and links. There is no UI, so no picture.

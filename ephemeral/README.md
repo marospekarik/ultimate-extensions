@@ -1,3 +1,5 @@
+![An ephemeral run card with its task and answer](screenshot.webp)
+
 Runs a throwaway agent on one task in a fresh sandbox. The sandbox is deleted when the agent answers, and the agent
 knows nothing of earlier, later or parallel runs.
 

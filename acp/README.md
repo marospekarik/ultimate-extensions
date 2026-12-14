@@ -1,3 +1,5 @@
+![Start Antigravity in the command palette](screenshot.webp)
+
 Chat directly with Antigravity through Google's official Agent Client Protocol (ACP) server.
 
 Install the Antigravity CLI and run `agy acp --login` or `agy` interactively once. Enable `acp` in Ultimate's Extensions tab. In ⌘K, **Start Antigravity** opens a conversation in the project, and **Start Antigravity in a new worktree** opens it in a new worktree.

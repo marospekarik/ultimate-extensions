@@ -7,3 +7,13 @@ Omalauncher widget `60-ultimate.owl`. Copy that file to `~/.config/omalauncher/w
 (`{name, mimeType, data}`, base64, png, jpeg, gif or webp, at most 10 MB) is saved as `jots/YYYY-MM-DD/HHMMSS-<n>.<ext>`
 and linked as `![](YYYY-MM-DD/<file>)` on the same line, so Docs shows it inline. The Android app's share chooser calls it
 for "Note".
+
+## Example
+
+Post a note from the phone widget or the Android share sheet:
+
+```js
+await tools.action({ extension: 'phone-widget', action: 'jot', args: { text: 'Buy lentils' } })
+```
+
+This appends `- 09:30 Buy lentils` to today's jots file. The widget lives on the phone launcher, so there is no page to photograph.

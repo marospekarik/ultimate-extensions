@@ -1,5 +1,7 @@
 # Sync
 
+![The Git sync popover](screenshot.webp)
+
 Shows where the project's checkout stands against its Git upstream, and pulls, pushes or opens a PR from the status line. On by default; `extensions.disable: ["sync"]` turns it off. Where the project is not a Git repository, or on a preview, it shows nothing.
 
 ## Checking

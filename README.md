@@ -4,20 +4,51 @@ Personal extensions for [Ultimate](https://github.com/HazAT/ultimate), each inst
 extensions built on Ultimate's public extension API (facets, documents, actions, services and the `@/sdk`); none
 changes Ultimate itself.
 
-| Extension                         | What it does                                                                                       |
-| --------------------------------- | -------------------------------------------------------------------------------------------------- |
-| [openai-images](openai-images)    | OpenAI image generation for codemode `models.generateImages`, with the `OPENAI_API_KEY` secret. |
-| [atlas](atlas)                    | Atlas app: the project's code map; open boxes in place, ask about any box in a panel beside it.   |
-| [docs](docs)                      | Docs app: the repo's Markdown and PDFs and the project's reports; edit, add, delete, comment.  |
-| [ephemeral](ephemeral)            | An `ephemeral` tool: a throwaway agent runs one task in a bwrap sandbox that is deleted afterwards. |
-| [project-rail](project-rail)      | A rail of tiles at the window's left edge, one per running Ultimate project, grouped by machine.   |
-| [pull-requests](pull-requests)    | Review and merge the project's open GitHub pull requests without leaving Ultimate.                 |
-| [secret-request](secret-request) | A `request_secret` tool: a masked card writes an external service's keys into a dotenv file.     |
-| [restart-projects](restart-projects) | Restarts every other running Ultimate project on this machine, one at a time.                      |
-| [subscriptions](subscriptions)    | Claude, Ollama Cloud and Codex subscription usage in the Agent sidebar's Plans block.              |
-| [waiting-on-you](waiting-on-you) | Inbox rows for MCP servers that need a sign-in or a key, and this project's to-dos for you. |
-| [sync](sync) | Git sync chip: the checkout against its upstream; pull, push, open a PR. |
-| [theme-sync](theme-sync)          | Light/dark theme shared by every Ultimate project on this machine, switched live.                  |
+## What you get
+
+Every picture is a demo project with made-up data.
+
+<table>
+<tr>
+<td width="33%" valign="top"><a href="project-rail"><img src="project-rail/screenshot.webp" alt="Project rail"></a><br><b><a href="project-rail">Project rail</a></b><br>One tile per running project; click to switch.</td>
+<td width="33%" valign="top"><a href="subscriptions"><img src="subscriptions/screenshot.webp" alt="Subscriptions"></a><br><b><a href="subscriptions">Subscriptions</a></b><br>Claude, Ollama, Antigravity and OpenAI usage at a glance.</td>
+<td width="33%" valign="top"><a href="pull-requests"><img src="pull-requests/screenshot.webp" alt="Pull requests"></a><br><b><a href="pull-requests">Pull requests</a></b><br>Review and merge GitHub PRs without leaving Ultimate.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><a href="pr-fit"><img src="pr-fit/screenshot.webp" alt="PR fit"></a><br><b><a href="pr-fit">PR fit</a></b><br>A dot on each PR: worth adopting, worth watching, or skip.</td>
+<td width="33%" valign="top"><a href="docs"><img src="docs/screenshot.webp" alt="Docs"></a><br><b><a href="docs">Docs</a></b><br>Your repo's Markdown and reports, with editing and comments.</td>
+<td width="33%" valign="top"><a href="atlas"><img src="atlas/screenshot.webp" alt="Atlas"></a><br><b><a href="atlas">Atlas</a></b><br>A code map of boxes you open in place, with quick answers.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><a href="sync"><img src="sync/screenshot.webp" alt="Sync"></a><br><b><a href="sync">Sync</a></b><br>Git status against upstream; pull, push or open a PR.</td>
+<td width="33%" valign="top"><a href="runpod"><img src="runpod/screenshot.webp" alt="Runpod"></a><br><b><a href="runpod">Runpod</a></b><br>Running pods with cost per hour, and Stop or Terminate.</td>
+<td width="33%" valign="top"><a href="secret-request"><img src="secret-request/screenshot.webp" alt="Secret request"></a><br><b><a href="secret-request">Secret request</a></b><br>A masked card so a key never goes into chat.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><a href="waiting-on-you"><img src="waiting-on-you/screenshot.webp" alt="Waiting on you"></a><br><b><a href="waiting-on-you">Waiting on you</a></b><br>MCP servers that need a key show up in the Inbox.</td>
+<td width="33%" valign="top"><a href="ephemeral"><img src="ephemeral/screenshot.webp" alt="Ephemeral"></a><br><b><a href="ephemeral">Ephemeral</a></b><br>A throwaway agent runs one task in a sandbox.</td>
+<td width="33%" valign="top"><a href="talk"><img src="talk/screenshot.webp" alt="Talk"></a><br><b><a href="talk">Talk</a></b><br>Speak to @ultimate in real time from the composer.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><a href="acp"><img src="acp/screenshot.webp" alt="ACP"></a><br><b><a href="acp">ACP</a></b><br>Chat with Antigravity through its Agent Client Protocol.</td>
+<td width="33%" valign="top"><a href="swipe-drawers"><img src="swipe-drawers/screenshot.webp" alt="Swipe drawers" height="260"></a><br><b><a href="swipe-drawers">Swipe drawers</a></b><br>Swipe to open the sidebar and panels on a phone.</td>
+<td width="33%"></td>
+</tr>
+</table>
+
+### No picture
+
+These have no page to show. Each README has a short usage example.
+
+- [antigravity](antigravity): lets an agent hand a task to Antigravity.
+- [agent-usage](agent-usage): a small run count beside each agent in the Agents panel.
+- [cf-fetch](cf-fetch): a page reader that gets past bot checks.
+- [last30days](last30days): research across Reddit, Hacker News and GitHub.
+- [native-bridge](native-bridge): connects the Android app's WebView to push and share.
+- [openai-images](openai-images): OpenAI image generation for `models.generateImages`.
+- [phone-widget](phone-widget): a launcher widget and a `jot` action for notes.
+- [restart-projects](restart-projects): restarts every other running project.
+- [theme-sync](theme-sync): one light or dark theme for every project.
 
 Each extension's README lists what it needs and its settings. `pull-requests` needs the `gh` CLI logged in;
 `subscriptions` reads usage through the providers' own logins and keys, which never leave the machine.

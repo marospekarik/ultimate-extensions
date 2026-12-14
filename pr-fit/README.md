@@ -1,3 +1,5 @@
+![Fit verdicts on the PRs list](screenshot.webp)
+
 Marks each open HazAT/ultimate pull request in the PRs surface by how worth adopting it is for this fork, judged by
 TypeSafe's Jev System One through `classify`. Personal extension: it marks only in an Ultimate clone (the one with `server/extensions.ts`), because `REPO` is fixed to HazAT/ultimate.
 

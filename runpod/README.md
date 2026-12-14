@@ -1,3 +1,5 @@
+![The Runpod chip with its pods popover](screenshot.webp)
+
 Runpod pods in the status line: running pods with $/h and spend so far, Stop and Terminate (confirmed, it deletes the disk), and a phone push when a pod has run an hour with no input to any Ultimate.
 
 Uses Runpod's REST API (`https://api.runpod.io/v2`) with the `RUNPOD_API_KEY` secret (Pods read and write is enough). The chip shows in every project and appears once the account has a pod.

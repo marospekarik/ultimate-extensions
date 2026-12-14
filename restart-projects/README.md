@@ -7,3 +7,13 @@ Rows: `[{{ name, unit, status: 'ok' | 'fallback' | 'failed', before, after, reas
 `restart` returns `{ started: true }` at once; the restarts run as a durable task and the rows arrive as one `restart-projects.result` input in the root conversation (a card listing each project). The systemctl fallback restarts only units named by `systemctl --user list-units 'ultimate@*'`, never a glob.
 
 Personal extension: lives in `~/.ultimate/extensions/restart-projects/`, loads in every project.
+
+## Example
+
+Run it once after you land a core change, from any conversation:
+
+```js
+await tools.action({ extension: 'restart-projects', action: 'restart' })
+```
+
+Later one result card lists each project as `ok`, `fallback` or `failed`. It restarts real projects, so there is no demo picture.

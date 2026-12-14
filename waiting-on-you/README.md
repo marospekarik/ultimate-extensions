@@ -1,3 +1,5 @@
+![An MCP key waiting in the Inbox](screenshot.webp)
+
 Puts MCP servers that miss a secret into the Inbox.
 
 ## What it adds

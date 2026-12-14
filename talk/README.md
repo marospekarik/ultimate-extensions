@@ -1,3 +1,5 @@
+![The Talk button in the composer toolbar](screenshot.webp)
+
 Talk: speak to @ultimate in real time. Gemini 4 Live is only the voice. It relays each request to the shown
 conversation as a normal typed message, and speaks a short form of @ultimate's final answer. It decides nothing. It also answers status questions across projects itself (`get_status`, read only, the phone widget summary).
 

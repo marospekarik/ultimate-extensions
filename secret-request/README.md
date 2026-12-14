@@ -1,3 +1,5 @@
+![A masked key request card](screenshot.webp)
+
 Lets an agent ask you for an external service's key (an API key, a token) without you pasting it into chat and
 without it going into Ultimate Secrets. Modelled on BB's built-in Secrets plugin (`bb secret request`).
 

@@ -21,3 +21,13 @@ Antigravity's "Enable Telemetry" is saved with the Google account, not in agy's 
 Only one person's entitlement may be used. `acp` refuses browser actions from any Tailscale login other than the machine owner's. This tool runs for whoever is behind the agent that calls it, so don't enable it on an instance others drive.
 
 `ULTIMATE_AGY_COMMAND` overrides the executable (defaults to `agy`). Tests use a fake agy.
+
+## Example
+
+Name the tool in an agent's definition (`addTools: [antigravity]`), then ask the agent to delegate:
+
+```js
+antigravity({ task: 'Review src/recipes.ts and list any bug you find.', wait: true })
+```
+
+The run shows as a small result card in the caller's transcript (status, time, tokens). It needs a logged-in `agy`, so there is no demo picture.

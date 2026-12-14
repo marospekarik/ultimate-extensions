@@ -1,3 +1,5 @@
+![The code map of a small demo app, boxes opened in place](screenshot.webp)
+
 The **Atlas** app: the project's code map, from [Atlas](https://github.com/papapitufo/atlas) (MIT), with quick answers about any box.
 
 ## Install

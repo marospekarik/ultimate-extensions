@@ -1,3 +1,5 @@
+![The PRs surface with a pull request open](screenshot.webp)
+
 Review and merge the project's open GitHub pull requests without leaving Ultimate.
 
 The **PRs** surface lists the open PRs of the project's GitHub `origin`, read through `gh` as its logged-in

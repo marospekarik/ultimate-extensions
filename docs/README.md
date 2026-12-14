@@ -1,3 +1,5 @@
+![The Docs app on a demo repository](screenshot.webp)
+
 A Docs app for any repository, with editing: every git-tracked Markdown file rendered with Ultimate's own Markdown renderer, plus the project's reports, with comments you send to @ultimate or a branch.
 
 ## What it does

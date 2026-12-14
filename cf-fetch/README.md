@@ -17,3 +17,13 @@ Gives an agent a page reader that gets past Cloudflare-style bot checks, without
 - Playwright's Chromium allowed by AppArmor (`/etc/apparmor.d/playwright-chromium`).
 
 Forma's researcher gets the tool through the personal overlay `~/.ultimate/agents/researcher.md` (`addTools: [cf_fetch]`).
+
+## Example
+
+Ask an agent that has the tool: "Read https://example.com/pricing and tell me the plans." The agent calls:
+
+```js
+cf_fetch({ url: 'https://example.com/pricing', screenshot: 'pricing-page.png' })
+```
+
+It returns the page title and visible text, and saves the screenshot under the project's reports `shots/` folder. This extension has no UI of its own, so it has no picture.
