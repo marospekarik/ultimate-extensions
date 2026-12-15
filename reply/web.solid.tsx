@@ -1,23 +1,37 @@
 /** @jsxImportSource @solidjs/web */
 import { Reply, X } from '@lucide/solid'
-import { createMemo, createSignal, onCleanup, Show } from 'solid-js'
+import { createMemo, Show } from 'solid-js'
 import { Button } from '@/components/ui/button.solid.tsx'
+import { FamilyDoc } from '@/../../extensions/models/refs.ts'
+import { familyTitle } from '@/../../lib/families.shared.ts'
 import {
-  composerDraft,
+  cn,
+  column,
+  ComposerPrefix,
   defineWebExtension,
   events,
-  fillComposer,
   focusComposer,
+  provide,
+  useDocOf,
+  useUiState,
   useConversationId,
   UserView,
 } from '@/sdk/solid'
-import type { SolidEntryProps } from '@/sdk/solid'
-import { quoted, withQuote } from './quote.ts'
+import type { SolidComposerProps, SolidEntryProps } from '@/sdk/solid'
+import { header, plain, quoted } from './quote.ts'
+
+type Target = { entry: number; author: string; excerpt: string }
+
+const useTarget = (conversation: () => number | undefined) =>
+  useUiState<Target | null>(() => `ext.reply.${conversation() ?? 'none'}`, null)
 
 const reveal = (conversationId: number, entryId: number) =>
   events.emit('ultimate:reveal-entry', { conversationId, entryId })
 
 function ReplyAction(props: { entry: { id: number; conversationId: number; model?: { role: string }[] }; text: string }) {
+  const family = useDocOf(() => props.entry.conversationId, FamilyDoc)
+  const [, setTarget] = useTarget(() => props.entry.conversationId)
+  const agent = () => familyTitle(family()?.name ?? 'default')
   return (
     <Show when={props.text.trim()}>
       <Button
@@ -25,16 +39,11 @@ function ReplyAction(props: { entry: { id: number; conversationId: number; model
         class="h-auto rounded p-0.5 font-normal transition-colors hover:text-foreground pointer-coarse:p-2 [&_svg]:size-3 pointer-coarse:[&_svg]:size-4"
         data-reply={props.entry.id}
         onClick={() => {
-          const id = props.entry.conversationId
-          fillComposer(
-            id,
-            withQuote(composerDraft(id).text, {
-              conversation: id,
-              entry: props.entry.id,
-              author: props.entry.model?.[0]?.role === 'user' ? 'you' : 'agent',
-              text: props.text,
-            }),
-          )
+          setTarget({
+            entry: props.entry.id,
+            author: props.entry.model?.[0]?.role === 'user' ? 'you' : agent(),
+            excerpt: plain(props.text).slice(0, 80),
+          })
           focusComposer()
         }}
         size={null}
@@ -47,50 +56,55 @@ function ReplyAction(props: { entry: { id: number; conversationId: number; model
   )
 }
 
-function ReplyPill() {
+function replyPrefix(input: () => { conversation: number | undefined }) {
+  const [target, setTarget] = useTarget(() => input().conversation)
+  return () => {
+    const open = target()
+    const id = input().conversation
+    return open && id !== undefined
+      ? { text: header(id, open), sent: () => setTarget(null) }
+      : undefined
+  }
+}
+
+function ReplyComposer(props: SolidComposerProps) {
   const conversation = useConversationId()
-  const [text, setText] = createSignal('')
-  const sync = (id: number | undefined) => setText(id === undefined ? '' : composerDraft(id).text)
-  const draft = createMemo(() => {
-    const id = conversation()
-    sync(id)
-    if (id === undefined) return undefined
-    const stop = composerDraft(id).subscribe(() => sync(id))
-    onCleanup(stop)
-    return id
-  })
-  const open = () => (draft() === undefined ? undefined : quoted(text()))
+  const [target, setTarget] = useTarget(conversation)
+  const open = createMemo(() => (conversation() === undefined ? null : target()))
   return (
-    <Show when={open()}>
-      {(quote) => (
-        <div
-          class="flex h-auto min-w-0 flex-1 items-center gap-1 rounded-md border border-l-2 border-border/70 border-l-brand/70 bg-muted/30 pr-1 font-mono text-[11px] text-muted-foreground"
-          data-reply-pill={quote().entry}
-        >
-          <Button
-            aria-label={`Show message #${quote().entry}, which this reply answers`}
-            class="h-auto min-w-0 flex-1 justify-start gap-2 py-0.5 pl-2 text-left text-[11px] font-normal pointer-coarse:py-2"
-            onClick={() => reveal(quote().conversation, quote().entry)}
-            size={null}
-            variant={null}
-          >
-            <Reply class="size-3 shrink-0 text-brand" />
-            <span class="shrink-0 text-foreground/80">{quote().author}</span>
-            <span class="min-w-0 truncate font-sans text-[12px]">{quote().excerpt}</span>
-          </Button>
-          <Button
-            aria-label="Cancel the reply"
-            class="size-5 shrink-0 rounded-sm hover:bg-accent hover:text-foreground pointer-coarse:size-9"
-            onClick={() => fillComposer(draft()!, quoted(text())!.rest)}
-            size={null}
-            title="Cancel reply"
-            variant={null}
-          >
-            <X class="size-3.5" />
-          </Button>
-        </div>
-      )}
-    </Show>
+    <>
+      <Show when={open()}>
+        {(found) => (
+          <div class={cn(column(props.dock), 'pb-1.5')} data-reply-pill={found().entry}>
+            <div class="flex min-w-0 items-center gap-1 rounded-md border border-l-2 border-border/70 border-l-brand/70 bg-muted/30 pr-1 font-mono text-[11px] text-muted-foreground">
+              <Button
+                aria-label={`Show message #${found().entry}, which this reply answers`}
+                class="h-auto min-w-0 flex-1 justify-start gap-2 py-1.5 pl-2.5 text-left text-[11px] font-normal pointer-coarse:min-h-9 pointer-coarse:py-2.5"
+                onClick={() => reveal(conversation()!, found().entry)}
+                size={null}
+                title="Show the message"
+                variant={null}
+              >
+                <Reply class="size-3 shrink-0 text-brand" />
+                <span class="shrink-0 text-foreground/80">Replying to {found().author}</span>
+                <span class="min-w-0 truncate font-sans text-[12px]">{found().excerpt}</span>
+              </Button>
+              <Button
+                aria-label="Cancel the reply"
+                class="size-6 shrink-0 rounded-sm hover:bg-accent hover:text-foreground pointer-coarse:size-9"
+                onClick={() => setTarget(null)}
+                size={null}
+                title="Cancel reply"
+                variant={null}
+              >
+                <X class="size-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
+      </Show>
+      {props.core}
+    </>
   )
 }
 
@@ -129,6 +143,7 @@ function ReplyInput(props: SolidEntryProps) {
 
 export default defineWebExtension({
   messageActions: [ReplyAction],
-  slots: { 'composer.top': [ReplyPill] },
+  composer: ReplyComposer,
+  provides: [provide(ComposerPrefix, replyPrefix)],
   entries: { 'pi.user': ReplyInput },
 })
