@@ -31,6 +31,7 @@ import {
   createSignal,
   For,
   Match,
+  onCleanup,
   onSettled,
   Show,
   Switch,
@@ -68,6 +69,7 @@ import {
   formatAgo,
   formatBytes,
   Header,
+  openPanel,
   renderEntry,
   ROOT,
   showSurface,
@@ -81,6 +83,7 @@ import {
   useExtensionUiState,
   useExternal,
   useNow,
+  useRegionOpen,
   useSurface,
   useViewport,
   writingAs,
@@ -604,6 +607,7 @@ function FilesDrawer(props: {
   return (
     <div
       class={cn("fixed inset-0 z-40", !props.open && "pointer-events-none")}
+      data-docs-drawer=""
       inert={!props.open}
     >
       <Button
@@ -2082,6 +2086,59 @@ function Docs() {
   const viewport = useViewport();
   const drawer = () => viewport() === "phone";
   const [filesOpen, setFilesOpen] = createSignal(false);
+  const sidebarOpen = useRegionOpen("sidebar");
+  const panelsOpen = useRegionOpen("panels");
+  onSettled(() => {
+    let from: { x: number; y: number; origin: EventTarget | null } | undefined;
+    const start = (event: TouchEvent) => {
+      from = undefined;
+      const origin = event.target;
+      if (
+        !drawer() ||
+        sidebarOpen() ||
+        panelsOpen() ||
+        event.touches.length !== 1 ||
+        (origin instanceof Element &&
+          origin.closest(
+            'textarea, input, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="menu"], [popover]',
+          )) ||
+        getSelection()?.toString()
+      )
+        return;
+      from = { x: event.touches[0].clientX, y: event.touches[0].clientY, origin };
+    };
+    const end = (event: TouchEvent) => {
+      const begin = from;
+      from = undefined;
+      if (!begin || event.type === "touchcancel") return;
+      const dx = event.changedTouches[0].clientX - begin.x;
+      const dy = event.changedTouches[0].clientY - begin.y;
+      if (Math.abs(dx) < 60 || Math.abs(dx) <= Math.abs(dy) * 1.5) return;
+      for (
+        let node = begin.origin as Element | null;
+        node instanceof HTMLElement;
+        node = node.parentElement
+      ) {
+        const { overflowX } = getComputedStyle(node);
+        if (
+          (overflowX === "auto" || overflowX === "scroll") &&
+          node.scrollWidth > node.clientWidth + 1
+        )
+          return;
+      }
+      if (dx > 0) setFilesOpen(true);
+      else if (filesOpen()) setFilesOpen(false);
+      else openPanel();
+    };
+    document.addEventListener("touchstart", start, { passive: true });
+    document.addEventListener("touchend", end);
+    document.addEventListener("touchcancel", end);
+    onCleanup(() => {
+      document.removeEventListener("touchstart", start);
+      document.removeEventListener("touchend", end);
+      document.removeEventListener("touchcancel", end);
+    });
+  });
   const trail = useExternal(depth, subscribe);
   const filesResize = useResize({
     key: "filesWidth",

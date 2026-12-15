@@ -30,7 +30,7 @@ function SwipeDrawers() {
 
     const start = (event: TouchEvent) => {
       touch = undefined
-      if (viewport() !== 'phone' || sidebar() || panels() || event.touches.length !== 1) return
+      if (document.querySelector('[data-docs-drawer]') || viewport() !== 'phone' || sidebar() || panels() || event.touches.length !== 1) return
       const origin = event.target
       if (origin instanceof Element && origin.closest(SKIPPED)) return
       if (getSelection()?.toString()) return

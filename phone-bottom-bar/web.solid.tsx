@@ -122,7 +122,7 @@ function PhoneBottomBar() {
     let from: { x: number; y: number } | undefined
     const start = (event: TouchEvent) => {
       from =
-        event.touches.length === 1 && viewport() === 'tablet'
+        event.touches.length === 1 && viewport() === 'tablet' && !document.querySelector('[data-docs-drawer]')
           ? { x: event.touches[0].clientX, y: event.touches[0].clientY }
           : undefined
     }
