@@ -2,7 +2,7 @@
   "id": "cf-fetch",
   "name": "Cloudflare fetch",
   "description": "Gives an agent a page reader that gets past Cloudflare-style bot checks.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sdk": ">=1",
   "category": "integrations",
   "permissions": [

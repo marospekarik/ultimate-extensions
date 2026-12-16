@@ -2,7 +2,7 @@
   "id": "last30days",
   "name": "Last 30 days",
   "description": "Gives an agent research across Reddit, Hacker News and GitHub, with no shell.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sdk": ">=1",
   "category": "integrations",
   "requires": [

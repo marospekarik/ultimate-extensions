@@ -2,7 +2,7 @@
   "id": "antigravity",
   "name": "Antigravity",
   "description": "Lets an agent hand a task to Antigravity and get the result back as an input.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sdk": ">=1",
   "category": "agents",
   "requires": [

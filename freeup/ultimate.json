@@ -2,7 +2,7 @@
   "id": "freeup",
   "name": "Free up",
   "description": "Frees up RAM from the status line by stopping safe, restartable services.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sdk": ">=1",
   "category": "workflow",
   "requires": [

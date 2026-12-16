@@ -2,7 +2,7 @@
   "id": "upstream-merge",
   "name": "Upstream merge",
   "description": "Merges origin/main into the Ultimate clone with one press and no agent.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sdk": ">=1",
   "category": "code-and-reviews",
   "requires": [

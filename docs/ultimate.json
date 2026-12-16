@@ -2,7 +2,7 @@
   "id": "docs",
   "name": "Docs",
   "description": "A Docs app for any repository: Markdown and reports, with editing and comments.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sdk": ">=1",
   "category": "docs-and-notes",
   "requires": [
