@@ -18,8 +18,8 @@ import {
   writingAs,
 } from '@/sdk/solid'
 import type { SolidEntryProps } from '@/sdk/solid'
-import { MessageExtras, MessageQuestions, Body, answered, cardKey, cardOf, CARDS_KEY } from '@/../../extensions/messages/ui.solid.tsx'
-import type { CardState } from '@/../../extensions/messages/ui.solid.tsx'
+import { MessageExtras, MessageQuestions, OptionMarks, Body, answered, cardKey, cardOf, CARDS_KEY } from '@/../../extensions/messages/ui.solid.tsx'
+import type { CardState, OptionMark } from '@/../../extensions/messages/ui.solid.tsx'
 import type { Message } from '@/../../extensions/messages/refs.ts'
 import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
 import { cardMessageId, shortPicks } from './cards.ts'
@@ -107,7 +107,8 @@ function AskToo(props: { message: Message }) {
             <Show when={card().theirs}>
               {(theirs) => (
                 <Line icon={<Users class="size-3 text-emerald-600 dark:text-emerald-400" />} class="text-foreground">
-                  <span class="font-semibold">{partner()} answered:</span> {shortPicks(card().questions, theirs().answers) || 'a note'}
+                  <span class="font-semibold">{partner()} answered</span>
+                  <span class="text-muted-foreground"> · marked on the options</span>
                   <Show when={theirs().note}> · “{theirs().note}”</Show>
                   <span class="text-muted-foreground"> · signed · press Send to send both</span>
                 </Line>
@@ -148,6 +149,20 @@ function Images(props: { card: CardView }) {
   )
 }
 
+/** The other person's picks, marked on the options of the card they belong to, on either side. */
+function useMarks(input: () => { message: Message }): () => OptionMark[] {
+  const view = useView()
+  return () => {
+    const v = view.data()
+    const id = input().message.id
+    if (!v) return []
+    const sent = v.outgoing[String(id)]
+    if (sent?.theirs) return [{ who: v.partner ?? '', answers: sent.theirs.answers }]
+    const got = v.incoming.find((c) => cardMessageId(c.card) === id)
+    return got?.picks.length ? [{ who: got.from, answers: got.picks }] : []
+  }
+}
+
 /** The partner's side: the real answer card, answering to the channel. */
 function Pane(props: { card: CardView; partner: string; refresh: () => Promise<unknown> }) {
   const id = () => cardMessageId(props.card.card)
@@ -184,7 +199,8 @@ function Pane(props: { card: CardView; partner: string; refresh: () => Promise<u
           <Line icon={<CircleAlert class="size-3" />}>Not shared: {props.card.dropped!.join(', ')}</Line>
         </Show>
         <Line icon={<Users class="size-3 text-brand" />} class="text-foreground">
-          <span class="font-semibold">{cap(props.card.from)} picked:</span> {props.card.picks.length ? shortPicks(props.card.questions, props.card.picks) : 'nothing yet'}
+          <span class="font-semibold">{cap(props.card.from)}’s picks</span>
+          <span class="text-muted-foreground"> are marked on the options</span>
           <Show when={props.card.note}> · note: “{props.card.note}”</Show>
         </Line>
         <Show when={props.card.reminder}>
@@ -236,6 +252,6 @@ function JoinedNote(props: SolidEntryProps) {
 }
 
 export default defineWebExtension({
-  provides: [provide(MessageExtras, AskToo), provide(InboxItems, useInboxItems)],
+  provides: [provide(MessageExtras, AskToo), provide(OptionMarks, useMarks), provide(InboxItems, useInboxItems)],
   entries: { 'collab.note': JoinedNote },
 })
