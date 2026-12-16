@@ -130,7 +130,7 @@ export default function last30days(host: Host) {
         env,
         timeout: 300_000,
         maxBuffer: 20 * 1024 * 1024,
-        signal: ctx?.signal,
+        signal: ctx?.abortSignal,
       }).then(
         ({ stdout }) => ({ ok: true, stdout, stderr: '' }),
         (error: { stdout?: string; stderr?: string; message: string }) => ({
