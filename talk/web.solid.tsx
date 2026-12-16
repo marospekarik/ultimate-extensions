@@ -15,7 +15,7 @@ import {
 import { openAudio } from './audio.ts'
 import type { Audio } from './audio.ts'
 import { startLive } from './live.ts'
-import type { Phase } from './live.ts'
+import type { Phase, Socket } from './live.ts'
 import { SummaryAction, TokenAction } from './refs.ts'
 
 const LABEL: Record<Phase, string> = {
@@ -71,7 +71,8 @@ function Talk() {
         () => halfDuplex(),
       )
       lock = await navigator.wakeLock?.request('screen').catch(() => undefined)
-      session = startLive((url) => new WebSocket(url), value, setup, {
+      // A browser WebSocket's handlers take DOM events; Socket types the subset used.
+      session = startLive((url) => new WebSocket(url) as unknown as Socket, value, setup, {
         play: (pcm) => audio?.play(pcm),
         flush: () => audio?.flush(),
         ask(request) {
@@ -142,7 +143,7 @@ function Talk() {
               <Button
                 variant="ghost"
                 aria-label="Mute microphone while Gemini speaks"
-                aria-pressed={halfDuplex()}
+                aria-pressed={String(halfDuplex()) as "true" | "false"}
                 class={cn(toolbarButton, 'px-1.5', halfDuplex() && 'bg-accent text-foreground')}
                 onClick={() => {
                   setHalfDuplex(!halfDuplex())

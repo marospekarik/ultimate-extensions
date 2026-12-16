@@ -48,7 +48,10 @@ export function startLive(
   token: string,
   setup: Record<string, unknown>,
   hooks: Hooks,
-  timers: { set: typeof setTimeout; clear: typeof clearTimeout } = {
+  timers: {
+    set: (run: () => void, ms: number) => ReturnType<typeof setTimeout>
+    clear: (id: ReturnType<typeof setTimeout> | undefined) => void
+  } = {
     set: (run, ms) => setTimeout(run, ms),
     clear: (id) => clearTimeout(id),
   },
