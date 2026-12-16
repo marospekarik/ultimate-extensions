@@ -131,5 +131,13 @@ function Chip() {
 
 export default defineWebExtension({
   slots: { 'statusline.right': [{ component: Chip, order: -1 }] },
-  commands: [{ id: 'freeup.open', title: 'Free up resources', run: () => setOpen(true) }],
+  commands: [
+    {
+      id: 'freeup.open',
+      title: 'Free up resources',
+      run: () => {
+        setOpen(true)
+      },
+    },
+  ],
 })
