@@ -27,7 +27,11 @@ type Body = {
 
 const extension = (mime: string) => mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'
 
-function request(model: Model, input: Block[], options: Options) {
+function request(model: Model, input: Block[], options: Options): {
+  url: string
+  headers: Record<string, string>
+  body: string | FormData
+} {
   const prompt = input
     .flatMap((block) => (block.type === 'text' ? [block.text] : []))
     .join('\n\n')
