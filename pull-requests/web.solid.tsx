@@ -1049,7 +1049,7 @@ function PrFiles(props: { files: PrFile[] }) {
     });
   return (
     <ul class="-mx-3 mt-3 border-y border-border/60 sm:mx-0 sm:rounded-md sm:border">
-      <For each={props.files}>
+      <For each={props.files} keyed={(file) => file.path}>
         {(file) => {
           const rows = createMemo(() =>
             open().has(file().path) && file().patch
