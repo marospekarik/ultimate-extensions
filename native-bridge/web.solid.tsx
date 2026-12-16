@@ -10,6 +10,7 @@ import {
   useDocOf,
   writingAs,
 } from '@/sdk/solid'
+import { parseConversationId } from '@/../../lib/ids.shared.ts'
 import { inApp, native } from './native.ts'
 import type { NativeShare } from './native.ts'
 import { ClosedDoc, KeyAction, PresentAction, StandingAction, SubscribeAction } from './refs.ts'
@@ -53,9 +54,9 @@ async function receive() {
   )
   const conversation = await app(() => api.action(StandingAction, { name: 'ultimate' }))
   showSurface('agent')
-  switchConversation(conversation)
+  switchConversation(parseConversationId(conversation))
   const text = distinct(share)
-  if (text) insertIntoComposer(conversation, text)
+  if (text) insertIntoComposer(parseConversationId(conversation), text)
   if (!files.length) return
   const until = Date.now() + 10_000
   while (!document.querySelector(`textarea[data-conversation="${conversation}"]`)) {
