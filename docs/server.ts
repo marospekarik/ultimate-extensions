@@ -242,46 +242,67 @@ async function titles(host: Host): Promise<Record<string, string>> {
   return result;
 }
 
-async function repoCreated(host: Pick<Host, "projectRoot">) {
-  const { stdout } = await runGit(host.projectRoot, [
-    "-c",
-    "core.quotePath=false",
-    "log",
-    "--diff-filter=A",
-    "--format=%x00%at",
-    "--name-only",
-    "-z",
-    "--",
-    "*.md",
-    "*.MD",
-    "*.pdf",
-    "*.PDF",
+async function repoDates(host: Pick<Host, "projectRoot">) {
+  const [log, status] = await Promise.all([
+    runGit(host.projectRoot, [
+      "-c",
+      "core.quotePath=false",
+      "log",
+      "--format=%x00%at",
+      "--name-only",
+      "-z",
+      "--",
+      "*.md",
+      "*.MD",
+      "*.pdf",
+      "*.PDF",
+    ]),
+    runGit(host.projectRoot, [
+      "-c",
+      "core.quotePath=false",
+      "status",
+      "--porcelain",
+      "-z",
+      "--",
+      "*.md",
+      "*.MD",
+      "*.pdf",
+      "*.PDF",
+    ]),
   ]);
-  const created: Record<string, number> = {};
+  const dates: Record<string, Dates> = {};
   let at = 0;
-  for (const part of stdout.split("\0")) {
+  for (const part of log.stdout.split("\0")) {
     const line = part.trim();
     if (!line) continue;
     if (/^\d+$/.test(line)) at = Number(line) * 1000;
-    else created[line] = at;
+    else dates[line] = { modified: dates[line]?.modified ?? at, created: at };
   }
-  return created;
+  const dirty = status.stdout
+    .split("\0")
+    .filter((entry) => /^.M|^M/.test(entry))
+    .map((entry) => entry.slice(3));
+  return { dates, dirty };
 }
 
 async function dates(host: Host): Promise<Record<string, Dates>> {
   const root = await realpath(host.projectRoot);
   const paths = await list(host);
-  const created = paths.length ? await repoCreated(host) : {};
+  const repo = paths.length
+    ? await repoDates(host)
+    : { dates: {}, dirty: [] as string[] };
   const result: Record<string, Dates> = {};
+  for (const path of paths) {
+    const known = repo.dates[path];
+    if (known) result[path] = { ...known };
+  }
   await Promise.all(
-    paths.map(async (path) => {
-      const stat = await lstat(join(root, path)).catch(missing);
-      if (stat?.isFile())
-        result[path] = {
-          modified: stat.mtimeMs,
-          created: created[path] ?? stat.birthtimeMs,
-        };
-    }),
+    repo.dirty
+      .filter((path) => result[path])
+      .map(async (path) => {
+        const stat = await lstat(join(root, path)).catch(missing);
+        if (stat?.isFile()) result[path]!.modified = stat.mtimeMs;
+      }),
   );
   for (const report of (await reports(host)).reports)
     for (const path of [report.path, ...(report.nested ?? [])]) {
@@ -328,7 +349,10 @@ async function search(host: Host, query: unknown) {
     if (index < 0) continue;
     const start = text.lastIndexOf("\n", index) + 1;
     const end = text.indexOf("\n", index);
-    const line = text.slice(start, end < 0 ? undefined : end).trim();
+    const line = text
+      .slice(start, end < 0 ? undefined : end)
+      .replace(/^\s*(#+|[-*>]|\d+\.)\s+/, "")
+      .trim();
     const from = Math.max(0, index - start - 40);
     hits.push({
       path,

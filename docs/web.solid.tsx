@@ -2341,17 +2341,20 @@ function Docs() {
           <div class="border-border/60 text-muted-foreground flex h-9 shrink-0 items-center gap-3 border-b px-4 font-mono text-[11.5px] max-md:px-2 max-md:pl-4 pointer-coarse:h-11">
             <Show when={exportable()}>
               {(current) => (
-                <span class="min-w-0 truncate">
-                  {formatBytes(current().size)} ·{" "}
-                  <span class="max-md:hidden">changed </span>
-                  {formatAgo(current().modified, now(), { ago: true })}
-                  <Show when={dateMap()[current().path]}>
+                <span
+                  class="min-w-0 truncate"
+                  title={`${formatBytes(current().size)}${dateMap()[current().path] ? ` · created ${formatDate(dateMap()[current().path]!.created)}` : ""}`}
+                >
+                  <Show
+                    fallback={<>{formatBytes(current().size)} · </>}
+                    when={dateMap()[current().path]}
+                  >
                     {(when) => (
-                      <span title={formatDate(when().created)}>
-                        {" "}· created {formatCreated(when().created, now())}
-                      </span>
+                      <>created {formatCreated(when().created, now())} · </>
                     )}
                   </Show>
+                  <span class="max-md:hidden">changed </span>
+                  {formatAgo(current().modified, now(), { ago: true })}
                 </span>
               )}
             </Show>
