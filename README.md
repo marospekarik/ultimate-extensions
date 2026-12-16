@@ -53,6 +53,16 @@ These have no page to show. Each README has a short usage example.
 Each extension's README lists what it needs and its settings. `pull-requests` needs the `gh` CLI logged in;
 `subscriptions` reads usage through the providers' own logins and keys, which never leave the machine.
 
+## Listed in Ultimate Extensions
+
+Every extension folder has an `ultimate.json` manifest, so the extensions can appear in the Ultimate Extensions
+catalogue. When the catalogue is live, you install an extension from it in Ultimate. You do not need to clone this
+repository.
+
+To publish a release, push a tag named `<id>/vX.Y.Z`. For example, `pull-requests/v1.0.1`. The tag version must match
+`version` in that folder's `ultimate.json`. The workflow in `.github/workflows/release.yml` then builds
+`<id>-<version>.tar.gz` and creates a GitHub release with it.
+
 ## Install
 
 ```shell

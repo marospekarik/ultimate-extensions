@@ -1,0 +1,47 @@
+name: Release extension
+
+# Push a tag <id>/vX.Y.Z to publish the extension in folder <id>/.
+on:
+  push:
+    tags:
+      - '*/v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag against the manifest
+        id: meta
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          id="${tag%%/v*}"
+          version="${tag##*/v}"
+          if [ ! -d "$id" ]; then echo "No folder $id/"; exit 1; fi
+          manifest_id="$(jq -r .id "$id/ultimate.json")"
+          manifest_version="$(jq -r .version "$id/ultimate.json")"
+          name="$(jq -r .name "$id/ultimate.json")"
+          if [ "$manifest_id" != "$id" ]; then echo "ultimate.json id $manifest_id is not $id"; exit 1; fi
+          if [ "$manifest_version" != "$version" ]; then echo "ultimate.json version $manifest_version is not $version"; exit 1; fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Build the archive
+        run: |
+          tar -czf "${{ steps.meta.outputs.id }}-${{ steps.meta.outputs.version }}.tar.gz" \
+            --exclude=node_modules --exclude=.git --exclude='*.log' \
+            "${{ steps.meta.outputs.id }}"
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            "${{ steps.meta.outputs.id }}-${{ steps.meta.outputs.version }}.tar.gz" \
+            --title "${{ steps.meta.outputs.name }} ${{ steps.meta.outputs.version }}" \
+            --notes "Release of ${{ steps.meta.outputs.id }} ${{ steps.meta.outputs.version }}."
