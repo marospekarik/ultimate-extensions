@@ -133,12 +133,15 @@ export function Recent(props: {
   const label = (path: string) =>
     props.titles[path] ??
     (path.startsWith(".reports/") ? reportFallback(path) : docName(path));
+  const clash = (path: string) =>
+    shown().filter((item) => label(item.path) === label(path)).length > 1;
   return (
     <Show when={shown().length > 0}>
       <Section filtering={props.filtering} name="Recent">
         <For each={shown()} keyed={(item) => item.path}>
           {(item) => (
             <FileButton
+              detail={clash(item().path) ? item().path : undefined}
               label={label(item().path)}
               note={formatAgo(item().at, now())}
               onSelect={props.onSelect}
