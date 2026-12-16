@@ -56,6 +56,18 @@ export const TitlesAction = actionRef<null, Record<string, string>>(
   "docs",
   "titles",
 );
+export type Dates = { modified: number; created: number };
+/** No arguments → each doc's and report's last change and creation time (ms), by path. A repo doc's creation is the commit that added it. */
+export const DatesAction = actionRef<null, Record<string, Dates>>(
+  "docs",
+  "dates",
+);
+export type SearchHit = { path: string; line: string };
+/** `{ query }` → up to 50 Markdown docs and reports whose text contains it (case-insensitive), each with the line it is on. */
+export const SearchAction = actionRef<{ query: string }, SearchHit[]>(
+  "docs",
+  "search",
+);
 /**
  * No arguments → the project's reports folder (`~/.ultimate/reports/<name>-<hash>/`) and its reports, newest first,
  * then the kept ones in `archive/`, newest first.

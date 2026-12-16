@@ -12,7 +12,11 @@ import {
   FileTextIcon,
   GitCommitHorizontalIcon,
   HistoryIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
   ListIcon,
+  PinIcon,
+  PinOffIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
   PencilIcon,
@@ -92,14 +96,17 @@ import type { SolidEntryProps } from "@/sdk/solid";
 import { Editor } from "./editor.solid.tsx";
 import { RewriteSettingsDialog } from "./rewrite.solid.tsx";
 import {
+  allFolded,
   DocTree,
+  foldAll,
+  formatCreated,
+  formatDate,
   JumpDialog,
   jumpDialog,
   Recent,
-  remember,
+  RECENT_SHOWN,
   Reports,
 } from "./files.solid.tsx";
-import type { Opened } from "./files.solid.tsx";
 import { Link } from "./link.solid.tsx";
 import {
   depth,
@@ -136,6 +143,7 @@ import {
   BeginAction,
   ChunkAction,
   CommitAction,
+  DatesAction,
   DocCommentsEntry,
   FileAction,
   FinishAction,
@@ -154,7 +162,7 @@ import {
   VersionAction,
   WriteAction,
 } from "./refs.ts";
-import type { Doc, DocComment, DocComments, Report } from "./refs.ts";
+import type { Dates, Doc, DocComment, DocComments, Report } from "./refs.ts";
 
 const StandingDoc = docRef<Record<string, number>>("ultimate.standing-agents");
 
@@ -511,11 +519,15 @@ function AddButton(props: { dir: string; uploads: Uploads }) {
   );
 }
 
+type Since = "all" | "today" | "week" | "month";
+const SINCE_DAYS: Record<Since, number> = { all: 0, today: 1, week: 7, month: 30 };
+
 function Files(props: {
   paths: string[];
   folder?: string;
   reports: Report[];
-  opened: Opened[];
+  dates: Record<string, Dates>;
+  pins: string[];
   titles: Record<string, string>;
   selected: string | null;
   onSelect: (path: string) => void;
@@ -523,12 +535,17 @@ function Files(props: {
   class?: string;
 }) {
   const [filter, setFilter] = useExtensionUiState("filter", "");
+  const [since, setSince] = useExtensionUiState<Since>("since", "all");
   const [, setJump] = useDialog(jumpDialog);
+  const now = useNow(60 * 60_000);
   const needle = createMemo(() => filter().trim().toLowerCase());
+  const filtering = () => Boolean(needle()) || since() !== "all";
   const matches = (path: string) =>
-    !needle() ||
-    path.toLowerCase().includes(needle()) ||
-    (props.titles[path]?.toLowerCase().includes(needle()) ?? false);
+    (since() === "all" ||
+      (props.dates[path]?.modified ?? 0) >= now() - SINCE_DAYS[since()] * DAY) &&
+    (!needle() ||
+      path.toLowerCase().includes(needle()) ||
+      (props.titles[path]?.toLowerCase().includes(needle()) ?? false));
   const shownReports = createMemo(() =>
     props.reports.flatMap((report) => {
       const nested = (report.nested ?? []).filter(matches);
@@ -539,15 +556,21 @@ function Files(props: {
     }),
   );
   const shownPaths = createMemo(() => props.paths.filter(matches));
-  const exists = createMemo(
-    () =>
-      new Set([
-        ...props.paths,
-        ...props.reports.flatMap((report) => [
-          report.path,
-          ...(report.nested ?? []),
-        ]),
-      ]),
+  const everyPath = createMemo(() => [
+    ...props.paths,
+    ...props.reports.flatMap((report) => [
+      report.path,
+      ...(report.nested ?? []),
+    ]),
+  ]);
+  const recent = createMemo(() =>
+    everyPath()
+      .filter((path) => props.dates[path] && matches(path))
+      .toSorted((a, b) => props.dates[b]!.modified - props.dates[a]!.modified)
+      .slice(0, RECENT_SHOWN),
+  );
+  const pinned = createMemo(() =>
+    props.pins.filter((path) => everyPath().includes(path) && matches(path)),
   );
   return (
     <nav class={cn("bg-sidebar flex min-h-0 flex-col", props.class)}>
@@ -574,6 +597,26 @@ function Files(props: {
           uploads={props.uploads}
         />
       </div>
+      <div class="mx-2 mb-1 flex items-center justify-between gap-1">
+        <SegmentedControl aria-label="Changed within" bind={[since, setSince]}>
+          <SegmentedControlItem value="all">all</SegmentedControlItem>
+          <SegmentedControlItem value="today">today</SegmentedControlItem>
+          <SegmentedControlItem value="week">7d</SegmentedControlItem>
+          <SegmentedControlItem value="month">30d</SegmentedControlItem>
+        </SegmentedControl>
+        <Button
+          aria-label={allFolded() ? "Unfold all sections" : "Fold all sections"}
+          class="text-muted-foreground hover:text-foreground size-7 shrink-0 pointer-coarse:size-11"
+          onClick={() => foldAll(!allFolded())}
+          size="icon-xs"
+          title={allFolded() ? "Unfold all" : "Fold all"}
+          variant="ghost"
+        >
+          <Show fallback={<ChevronsDownUpIcon class="size-4" />} when={allFolded()}>
+            <ChevronsUpDownIcon class="size-4" />
+          </Show>
+        </Button>
+      </div>
       <Show when={props.uploads.items().length > 0}>
         <ul aria-label="Uploads" class="border-border/50 border-t">
           <For each={props.uploads.items()} keyed={(item) => item.key}>
@@ -583,16 +626,26 @@ function Files(props: {
       </Show>
       <div class="min-h-0 flex-1 overflow-y-auto pb-2">
         <Recent
-          exists={(path) => exists().has(path)}
-          filtering={Boolean(needle())}
-          matches={matches}
+          dates={props.dates}
+          filtering={filtering()}
+          name="Pinned"
           onSelect={props.onSelect}
-          opened={props.opened}
+          paths={pinned()}
+          selected={props.selected}
+          titles={props.titles}
+        />
+        <Recent
+          dates={props.dates}
+          filtering={filtering()}
+          name="Recent"
+          onSelect={props.onSelect}
+          paths={recent()}
           selected={props.selected}
           titles={props.titles}
         />
         <Reports
-          filtering={Boolean(needle())}
+          dates={props.dates}
+          filtering={filtering()}
           folder={props.folder}
           onSelect={props.onSelect}
           reports={shownReports()}
@@ -600,14 +653,14 @@ function Files(props: {
           titles={props.titles}
         />
         <DocTree
-          filtering={Boolean(needle())}
+          filtering={filtering()}
           onSelect={props.onSelect}
           paths={shownPaths()}
           selected={props.selected}
           titles={props.titles}
           total={props.paths.length}
         />
-        <Show when={shownPaths().length === 0 && shownReports().length === 0}>
+        <Show when={shownPaths().length === 0 && shownReports().length === 0 && pinned().length === 0}>
           <p class="text-muted-foreground px-3 py-2 font-mono text-[12px]">
             No docs match.
           </p>
@@ -1862,21 +1915,12 @@ function Docs() {
     }),
   });
   const titleMap = createMemo(() => titles.data() ?? {});
-  const [recent, setRecent] = useExtensionUiState<Opened[]>("recent", []);
-  createEffect(
-    () => {
-      const current = data();
-      return current?.status === "ok" || current?.status === "pdf"
-        ? current.path
-        : undefined;
-    },
-    (shown) => {
-      if (shown)
-        writingAs("app", () =>
-          setRecent((previous) => remember(previous, shown, Date.now())),
-        );
-    },
-  );
+  const dates = useAction(DatesAction, null, {
+    on: () => titles.data(),
+  });
+  const dateMap = createMemo(() => dates.data() ?? {});
+  const [pins, setPins] = useExtensionUiState<string[]>("pins", []);
+  const pinnedNow = () => pins().includes(path() ?? "");
   const ok = createMemo(() => {
     const current = data();
     return current?.status === "ok" ? current : undefined;
@@ -2200,8 +2244,9 @@ function Docs() {
           setSelected(next);
           setFilesOpen(false);
         }}
-        opened={recent()}
+        dates={dateMap()}
         paths={paths()}
+        pins={pins()}
         reports={reportList()}
         selected={path()}
         titles={titleMap()}
@@ -2300,6 +2345,13 @@ function Docs() {
                   {formatBytes(current().size)} ·{" "}
                   <span class="max-md:hidden">changed </span>
                   {formatAgo(current().modified, now(), { ago: true })}
+                  <Show when={dateMap()[current().path]}>
+                    {(when) => (
+                      <span title={formatDate(when().created)}>
+                        {" "}· created {formatCreated(when().created, now())}
+                      </span>
+                    )}
+                  </Show>
                 </span>
               )}
             </Show>
@@ -2443,6 +2495,28 @@ function Docs() {
                   path={path()!}
                 />
               </Show>
+              <Button
+                aria-label={pinnedNow() ? "Unpin doc" : "Pin doc"}
+                aria-pressed={pinnedNow() ? "true" : "false"}
+                class={iconCoarse}
+                disabled={!exportable()}
+                onClick={() => {
+                  const current = path();
+                  if (!current) return;
+                  setPins((previous) =>
+                    previous.includes(current)
+                      ? previous.filter((item) => item !== current)
+                      : [...previous, current],
+                  );
+                }}
+                size="icon-xs"
+                title={pinnedNow() ? "Unpin: remove from Pinned" : "Pin: keep it at the top of the list"}
+                variant="ghost"
+              >
+                <Show fallback={<PinIcon />} when={pinnedNow()}>
+                  <PinOffIcon />
+                </Show>
+              </Button>
               <Button
                 aria-label="Comment on doc"
                 class={iconCoarse}
