@@ -1,0 +1,10 @@
+{
+  "id": "collab",
+  "name": "Collab",
+  "description": "Ask your partner too: share an answer card, signed, through a private git channel.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "workflow",
+  "screenshots": [],
+  "license": "Apache-2.0"
+}
