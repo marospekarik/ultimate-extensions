@@ -1,0 +1,12 @@
+{
+  "id": "native-bridge",
+  "name": "Native bridge",
+  "description": "Connects Ultimate pages to the Android app for push and share.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "phone",
+  "permissions": [
+    "network"
+  ],
+  "license": "Apache-2.0"
+}

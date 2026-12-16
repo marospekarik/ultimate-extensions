@@ -1,0 +1,16 @@
+{
+  "id": "last30days",
+  "name": "Last 30 days",
+  "description": "Gives an agent research across Reddit, Hacker News and GitHub, with no shell.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "integrations",
+  "requires": [
+    "python3.12"
+  ],
+  "permissions": [
+    "shell",
+    "network"
+  ],
+  "license": "Apache-2.0"
+}

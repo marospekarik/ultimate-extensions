@@ -1,0 +1,9 @@
+{
+  "id": "reply",
+  "name": "Reply",
+  "description": "Answer one exact message, messenger style, with a quote card.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "workflow",
+  "license": "Apache-2.0"
+}

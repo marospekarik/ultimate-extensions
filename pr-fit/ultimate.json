@@ -1,0 +1,19 @@
+{
+  "id": "pr-fit",
+  "name": "PR fit",
+  "description": "Marks each open pull request by how worth adopting it is for this fork.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "code-and-reviews",
+  "requires": [
+    "gh"
+  ],
+  "permissions": [
+    "shell",
+    "models"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

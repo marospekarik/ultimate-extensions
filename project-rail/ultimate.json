@@ -1,0 +1,16 @@
+{
+  "id": "project-rail",
+  "name": "Project rail",
+  "description": "A rail with one tile per running Ultimate project; click one to switch.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "workflow",
+  "permissions": [
+    "network",
+    "files"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

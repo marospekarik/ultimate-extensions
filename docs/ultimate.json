@@ -1,0 +1,22 @@
+{
+  "id": "docs",
+  "name": "Docs",
+  "description": "A Docs app for any repository: Markdown and reports, with editing and comments.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "docs-and-notes",
+  "requires": [
+    "git",
+    "gh"
+  ],
+  "permissions": [
+    "network",
+    "shell",
+    "files",
+    "models"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

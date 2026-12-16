@@ -1,0 +1,20 @@
+{
+  "id": "pull-requests",
+  "name": "Pull requests",
+  "description": "Review and merge GitHub pull requests without leaving Ultimate.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "code-and-reviews",
+  "requires": [
+    "gh",
+    "git"
+  ],
+  "permissions": [
+    "network",
+    "shell"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,14 @@
+{
+  "id": "openai-images",
+  "name": "OpenAI images",
+  "description": "Adds OpenAI image generation as a model provider for generateImages.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "integrations",
+  "permissions": [
+    "network",
+    "models",
+    "secrets:OPENAI_API_KEY"
+  ],
+  "license": "Apache-2.0"
+}

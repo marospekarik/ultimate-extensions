@@ -1,0 +1,15 @@
+{
+  "id": "freeup",
+  "name": "Free up",
+  "description": "Frees up RAM from the status line by stopping safe, restartable services.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "workflow",
+  "requires": [
+    "docker"
+  ],
+  "permissions": [
+    "shell"
+  ],
+  "license": "Apache-2.0"
+}

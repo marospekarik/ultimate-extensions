@@ -1,0 +1,16 @@
+{
+  "id": "runpod",
+  "name": "Runpod",
+  "description": "Shows running Runpod pods with cost per hour, and Stop and Terminate buttons.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "usage-and-costs",
+  "permissions": [
+    "network",
+    "secrets:RUNPOD_API_KEY"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

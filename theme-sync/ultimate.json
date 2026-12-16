@@ -1,0 +1,12 @@
+{
+  "id": "theme-sync",
+  "name": "Theme sync",
+  "description": "One light or dark theme for every Ultimate project on this machine.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "appearance",
+  "permissions": [
+    "files"
+  ],
+  "license": "Apache-2.0"
+}

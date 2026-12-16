@@ -1,0 +1,9 @@
+{
+  "id": "phone-bottom-bar",
+  "name": "Phone bottom bar",
+  "description": "Moves the surface tabs to a bar at the bottom of the screen on a phone.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "phone",
+  "license": "Apache-2.0"
+}

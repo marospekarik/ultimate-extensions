@@ -1,0 +1,12 @@
+{
+  "id": "swipe-drawers",
+  "name": "Swipe drawers",
+  "description": "Swipe to open the sidebar and the panels on a phone.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "phone",
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

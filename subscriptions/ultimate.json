@@ -1,0 +1,21 @@
+{
+  "id": "subscriptions",
+  "name": "Subscriptions",
+  "description": "Shows Claude, Ollama, Codex and Antigravity subscription usage as bars.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "usage-and-costs",
+  "requires": [
+    "agy"
+  ],
+  "permissions": [
+    "network",
+    "shell",
+    "files",
+    "secrets:OLLAMA_API_KEY"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "phone-widget",
+  "name": "Phone widget",
+  "description": "A launcher widget for your phone with a summary and a jot action for notes.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "phone",
+  "permissions": [
+    "network",
+    "files"
+  ],
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,9 @@
+{
+  "id": "agent-usage",
+  "name": "Agent usage",
+  "description": "Shows how many times this project ran each agent, beside the agent in the Agents panel.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "agents",
+  "license": "Apache-2.0"
+}

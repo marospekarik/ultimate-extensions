@@ -1,0 +1,16 @@
+{
+  "id": "talk",
+  "name": "Talk",
+  "description": "Speak to your agent in real time from the composer, with a Gemini voice.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "agents",
+  "permissions": [
+    "network",
+    "secrets:GEMINI_API_KEY"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,18 @@
+{
+  "id": "acp",
+  "name": "ACP",
+  "description": "Chat with Antigravity through its Agent Client Protocol server.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "agents",
+  "requires": [
+    "agy"
+  ],
+  "permissions": [
+    "shell"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,12 @@
+{
+  "id": "waiting-on-you",
+  "name": "Waiting on you",
+  "description": "Puts MCP servers that miss a secret into the Inbox.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "workflow",
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

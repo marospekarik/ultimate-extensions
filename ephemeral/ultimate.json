@@ -1,0 +1,15 @@
+{
+  "id": "ephemeral",
+  "name": "Ephemeral",
+  "description": "Runs a throwaway agent on one task in a fresh sandbox.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "agents",
+  "permissions": [
+    "files"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

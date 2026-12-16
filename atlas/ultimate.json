@@ -1,0 +1,19 @@
+{
+  "id": "atlas",
+  "name": "Atlas",
+  "description": "A code map of boxes you open in place, with quick answers about any box.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "docs-and-notes",
+  "requires": [
+    "git"
+  ],
+  "permissions": [
+    "shell",
+    "models"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,15 @@
+{
+  "id": "secret-request",
+  "name": "Secret request",
+  "description": "A masked card so an agent can ask for a key without it going into chat.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "workflow",
+  "permissions": [
+    "files"
+  ],
+  "screenshots": [
+    "screenshot.webp"
+  ],
+  "license": "Apache-2.0"
+}
