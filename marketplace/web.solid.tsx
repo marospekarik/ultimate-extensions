@@ -127,7 +127,7 @@ function TrustDialog(props: { author: string | null; busy: boolean; onCancel: ()
   )
 }
 
-function Detail(props: { row: Row; onChanged: (message: string) => void }) {
+function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (message: string) => void }) {
   const entry = () => props.row.entry
   const [busy, setBusy] = createSignal<string | null>(null)
   const [error, setError] = createSignal<string | null>(null)
@@ -156,6 +156,22 @@ function Detail(props: { row: Row; onChanged: (message: string) => void }) {
     })
   return (
     <>
+      <Show when={entry().screenshots?.length}>
+        <div class="mb-4 flex gap-2 overflow-x-auto">
+          <For each={entry().screenshots}>
+            {(url) => (
+              <img
+                alt={`${entry().name} screenshot`}
+                class="max-h-60 max-w-full rounded-md border border-border/70 object-contain"
+                loading="lazy"
+                referrerpolicy="no-referrer"
+                src={url}
+              />
+            )}
+          </For>
+        </div>
+      </Show>
+
       <div class="flex items-start gap-3">
         <div class="min-w-0 flex-1">
           <h2 class="text-[16px] leading-tight font-semibold">{entry().name}</h2>
@@ -169,6 +185,14 @@ function Detail(props: { row: Row; onChanged: (message: string) => void }) {
             <Show when={entry().license}>
               <span>· {entry().license}</span>
             </Show>
+          </p>
+          <Show when={entry().requires?.length}>
+            <p class="mt-1 font-mono text-[11px] text-muted-foreground">requires {entry().requires?.join(', ')}</p>
+          </Show>
+          <p class={cn('mt-1 font-mono text-[11px]', props.row.offer ? 'text-success' : 'text-warning')}>
+            {props.row.offer
+              ? `works with your Ultimate ${props.ultimate} (API level ${props.level})`
+              : `not compatible with your Ultimate ${props.ultimate} (API level ${props.level})`}
           </p>
         </div>
       </div>
@@ -255,22 +279,6 @@ function Detail(props: { row: Row; onChanged: (message: string) => void }) {
         Listings are not reviewed. Extensions run with your full rights.
       </p>
 
-      <Show when={entry().screenshots?.length}>
-        <div class="mt-4 flex gap-2 overflow-x-auto">
-          <For each={entry().screenshots}>
-            {(url) => (
-              <img
-                alt={`${entry().name} screenshot`}
-                class="max-h-60 max-w-full rounded-md border border-border/70 object-contain"
-                loading="lazy"
-                referrerpolicy="no-referrer"
-                src={url}
-              />
-            )}
-          </For>
-        </div>
-      </Show>
-
       <Section title="Permissions">
         <Show
           fallback={<p class="font-mono text-[11.5px] text-muted-foreground/70">None declared.</p>}
@@ -289,12 +297,6 @@ function Detail(props: { row: Row; onChanged: (message: string) => void }) {
           <p class="mt-1 text-[11.5px] text-muted-foreground/70">Declared by the author. Ultimate does not enforce them.</p>
         </Show>
       </Section>
-
-      <Show when={entry().requires?.length}>
-        <Section title="Requires">
-          <p class="font-mono text-[12px]">{entry().requires?.join(', ')}</p>
-        </Section>
-      </Show>
 
       <Section title="Source">
         <p class="font-mono text-[12px]">
@@ -321,7 +323,7 @@ function Detail(props: { row: Row; onChanged: (message: string) => void }) {
 function Marketplace() {
   const list = useAction(ViewAction, null, { every: 5 * 60_000, focus: true })
   const [tab, setTab] = useExtensionUiState<Tab>('tab', 'all')
-  const [selected, setSelected] = useExtensionUiState<string | null>('selected', null)
+  const [selected, setSelected] = createSignal<string | null>(null)
   const [query, setQuery] = createSignal('')
   const [category, setCategory] = createSignal('')
   const [done, setDone] = createSignal<string | null>(null)
@@ -452,7 +454,15 @@ function Marketplace() {
                                 </p>
                               )}
                             </Show>
+                            <Show when={phone()}>
+                              <Button class="-ml-2 mb-2 gap-1 text-muted-foreground" onClick={() => open(null)} size="sm" variant="ghost">
+                                <ArrowLeftIcon class="size-3.5" />
+                                All extensions
+                              </Button>
+                            </Show>
                             <Detail
+                              level={data().level}
+                              ultimate={data().ultimate}
                               onChanged={(message) => {
                                 setDone(message)
                                 void list.refetch()
