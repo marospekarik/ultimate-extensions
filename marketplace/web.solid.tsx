@@ -238,7 +238,12 @@ function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (
           <Show when={entry().requires?.length}>
             <p class="mt-1 font-mono text-[11px] text-muted-foreground">requires {entry().requires?.join(', ')}</p>
           </Show>
-          <p class={cn('mt-1 font-mono text-[11px]', props.row.offer ? 'text-success' : 'text-warning')}>
+          <p
+            class={cn(
+              'mt-1 font-mono text-[11px]',
+              !props.row.offer ? 'text-warning' : props.row.compat && props.row.compat.state !== 'works' ? 'text-muted-foreground' : 'text-success',
+            )}
+          >
             {props.row.offer
               ? `works with your Ultimate ${props.ultimate} (API level ${props.level})`
               : `not compatible with your Ultimate ${props.ultimate} (API level ${props.level})`}
