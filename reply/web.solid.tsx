@@ -7,7 +7,6 @@ import { familyTitle } from '@/../../lib/families.shared.ts'
 import {
   cn,
   column,
-  ComposerPrefix,
   defineWebExtension,
   events,
   focusComposer,
@@ -17,7 +16,8 @@ import {
   useConversationId,
   UserView,
 } from '@/sdk/solid'
-import type { SolidComposerProps, SolidEntryProps } from '@/sdk/solid'
+import * as sdk from '@/sdk/solid'
+import type { EntryRecord, Point, SolidComposerProps, SolidEntryProps } from '@/sdk/solid'
 import { header, plain, quoted } from './quote.ts'
 
 type Target = { entry: number; author: string; excerpt: string }
@@ -28,7 +28,7 @@ const useTarget = (conversation: () => number | undefined) =>
 const reveal = (conversationId: number, entryId: number) =>
   events.emit('ultimate:reveal-entry', { conversationId, entryId })
 
-function ReplyAction(props: { entry: { id: number; conversationId: number; model?: { role: string }[] }; text: string }) {
+function ReplyAction(props: { entry: EntryRecord; text: string }) {
   const family = useDocOf(() => props.entry.conversationId, FamilyDoc)
   const [, setTarget] = useTarget(() => props.entry.conversationId)
   const agent = () => familyTitle(family()?.name ?? 'default')
@@ -141,9 +141,12 @@ function ReplyInput(props: SolidEntryProps) {
   )
 }
 
+// `ComposerPrefix` exists only in Maros's fork; without it the reply still shows but its reference is not sent.
+const ComposerPrefix = (sdk as { ComposerPrefix?: Point<unknown, unknown> }).ComposerPrefix
+
 export default defineWebExtension({
   messageActions: [ReplyAction],
   composer: ReplyComposer,
-  provides: [provide(ComposerPrefix, replyPrefix)],
+  provides: ComposerPrefix ? [provide(ComposerPrefix, replyPrefix as never)] : [],
   entries: { 'pi.user': ReplyInput },
 })
