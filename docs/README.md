@@ -18,12 +18,15 @@ A Docs app for any repository, with editing: every git-tracked Markdown file ren
 ## The file list
 
 - **Titles.** Each doc is listed by its title: a frontmatter `title:`, or the heading its first line is (any level). A doc that opens with prose, and a PDF, keeps its file name without `.md`; a report without one drops the date too. The `titles` action reads the first 4 KB of each file once and caches it by modification time. The path is the row's tooltip; two titles that clash in one folder show their file names beside them.
-- **Recent** comes first: the 8 docs you opened last, newest first, with how long ago. It lists what you opened, not what changed on disk, so an agent rewriting many files does not push your own work out. The list is kept in the project's UI state, so desktop and phone share it; a doc that no longer exists drops out.
-- **Folding.** Each section header (Recent, Reports, Repository) folds and unfolds it on a click or tap. Folded sections are kept per device (browser storage), so the phone and the desktop each keep their own layout. The filter opens every section while it filters.
-- **Reports** come next, newest first: the 5 newest with their age, then **Show N more · N kept** (kept reports are listed under **Kept** once shown; the choice is kept in UI state). A report with fewer than 7 days left shows `Nd left` in the warning colour instead of its age. The open report is always listed. A report whose own folder (its name without `.md`) holds `.md` or `.pdf` files lists them as indented rows under it, one level deep, without dot files or subfolders; the count, **Keep**, **Promote** and the expiry stay on the report row. The filter and Jump to doc find them too.
+- **Pinned** comes first: the docs you pinned with the pin button in the doc's bar, in the order you pinned them. Pins are kept in the project's UI state, so every device shows them; the button again unpins.
+- **Recent** lists the 8 docs changed last, repo docs and reports alike, with how long ago. Opening a doc does not move it. A repo doc's change is its last commit, or the file's time while it has uncommitted edits, so a checkout or rebase does not make every file look new; a report's is its file time.
+- **Changed within** (`all · 24h · 7d · 30d`, under the filter) narrows every section to docs changed in that time, with every section and folder open.
+- **Created.** The doc's bar shows when it was created (a repo doc: the commit that added it; a report: the file's creation), and a report row's tooltip shows both dates.
+- **Folding.** Each section header (Pinned, Recent, Reports, Repository) folds and unfolds it on a click or tap; the button beside the time filter folds or unfolds all. Folded sections are kept per device (browser storage), so the phone and the desktop each keep their own layout. The filter opens every section while it filters.
+- **Reports** come next, newest first, under day headings (Today, Yesterday, the weekday, then the date): the 5 newest with their age, then **Show N more · N kept** (kept reports are listed under **Kept** once shown; the choice is kept in UI state). A report with fewer than 7 days left shows `Nd left` in the warning colour instead of its age. The open report is always listed. A report whose own folder (its name without `.md`) holds `.md` or `.pdf` files lists them as indented rows under it, one level deep, without dot files or subfolders; the count, **Keep**, **Promote** and the expiry stay on the report row. The filter and Jump to doc find them too.
 - **Repository** is a folder tree: files first, then folders, each with its doc count. A folder holding only one folder merges into one row (`raw/inbox`), and a folder holding only a `README.md` is that README, named after the folder. Open folders are kept per project in UI state, and the open doc's folders open themselves.
 - **Filter** narrows Reports and the tree to docs whose title or path contains the text, with every folder open while it filters.
-- **Jump to doc** (Ctrl/⌘+P on the Docs surface, ⌘K → Jump to doc, or the search button beside the filter, also in the phone drawer): a fuzzy search over every doc's title and path.
+- **Jump to doc** (Ctrl/⌘+P on the Docs surface, ⌘K → Jump to doc, or the search button beside the filter, also in the phone drawer): a fuzzy search over every doc's title and path, and under **In the text** up to 50 Markdown docs and reports whose text contains what you typed (2 characters or more), each with its line.
 
 ## Images and promoting
 
@@ -64,6 +67,8 @@ Long one-off output (a setup manual, an investigation, a runbook for one machine
 ## Actions
 
 - `list` → every tracked `*.md` and `*.pdf` path, sorted.
+- `dates` → `{ [path]: { modified, created } }` in ms for every doc and report (see [The file list](#the-file-list)).
+- `search { query }` → up to 50 `{ path, line }`: Markdown docs and reports whose text contains `query`, case-insensitive.
 - `titles` → `{ [path]: title }` for the Markdown docs and reports that have one (see [The file list](#the-file-list)).
 - `reports` → `{ folder, reports }`: the folder (`~/.ultimate/reports/<name>-<hash>/`) and its reports, `{ path, size, modified, archived, expires? }`, newest first, then `archive/`'s.
 - `read { path }` → `{ status: 'ok', path, frontmatter, body, size, modified }`, or `missing` (not tracked, gone, or a report that does not exist) / `tooLarge` (over 1 MB). The surface shows `Not found: <path>` for a missing doc; it never falls back to another doc. `path` is one of `list`'s, or a report's `.reports/<name>.md` / `.reports/archive/<name>.md`.

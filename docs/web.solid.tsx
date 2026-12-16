@@ -600,7 +600,7 @@ function Files(props: {
       <div class="mx-2 mb-1 flex items-center justify-between gap-1">
         <SegmentedControl aria-label="Changed within" bind={[since, setSince]}>
           <SegmentedControlItem value="all">all</SegmentedControlItem>
-          <SegmentedControlItem value="today">today</SegmentedControlItem>
+          <SegmentedControlItem value="today">24h</SegmentedControlItem>
           <SegmentedControlItem value="week">7d</SegmentedControlItem>
           <SegmentedControlItem value="month">30d</SegmentedControlItem>
         </SegmentedControl>
