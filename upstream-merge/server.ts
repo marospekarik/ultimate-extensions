@@ -147,7 +147,10 @@ function mergeTask(host: ExtensionHost) {
               await git('merge', '--abort')
               throw error
             })
-          await workspaces.submit(id, DIVERGENCE, ctx)
+          // `submit` exists only in Maros's fork; upstream's WorkspaceService lacks it, so the merge falls to the agent.
+          if (!('submit' in workspaces) || typeof workspaces.submit !== 'function')
+            throw new Error('This Ultimate has no workspace submit.')
+          await (workspaces as { submit(id: ConversationId, divergence: string, ctx: Parameters<typeof workspaces.ready>[1]): Promise<unknown> }).submit(id, DIVERGENCE, ctx)
           change = { state: 'queued' }
         } catch (error) {
           change = failure(error)
