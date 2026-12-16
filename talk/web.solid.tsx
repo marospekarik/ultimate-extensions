@@ -1,6 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import { AudioLines, Ear, LoaderCircle, Square } from '@lucide/solid'
-import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
+import { createEffect, createSignal, onCleanup, onSettled, Show } from 'solid-js'
 import { Button } from '@/components/ui/button.solid.tsx'
 import {
   api,
