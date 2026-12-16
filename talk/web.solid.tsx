@@ -28,6 +28,8 @@ const LABEL: Record<Phase, string> = {
 const toolbarButton =
   'flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 font-mono text-[0.7188rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
 
+let autoStart = new URL(location.href).searchParams.get('talk') === '1'
+
 type Entry = ReturnType<ReturnType<typeof useConversation>>['entries'][number]
 const finalAnswer = (entry: Entry) => {
   const message = entry.model?.[0]
@@ -93,6 +95,15 @@ function Talk() {
     }
   }
   const getEntries = () => conversation().entries
+
+  onSettled(() => {
+    if (!autoStart) return
+    autoStart = false
+    const url = new URL(location.href)
+    url.searchParams.delete('talk')
+    history.replaceState(history.state, '', url)
+    void start()
+  })
 
   createEffect(
     () => [conversation().busy, conversation().entries, conversation().id] as const,
