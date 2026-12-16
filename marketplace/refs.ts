@@ -1,10 +1,15 @@
 /** Marketplace refs. Browser-safe. */
 import { actionRef } from '@/sdk/solid'
-import type { Badge, CatalogueEntry, CatalogueVersion, CompatState } from './logic.ts'
+import type { Badge, Blocked, CatalogueEntry, CatalogueVersion, CompatState } from './logic.ts'
 
 export type Row = {
   entry: CatalogueEntry
   downloads: number
+  /** Distinct install ids from the install counter; null when the counter has none. */
+  installs: number | null
+  installs30d: number | null
+  /** The block list matched this extension. */
+  blocked: Blocked | null
   /** The compatibility label the list and the detail show. */
   badge: Badge
   /** The nightly check's result, null before it checked this extension. */
@@ -25,13 +30,20 @@ export type View = {
   ultimate: string
   level: number
   rows: Row[]
+  /** `marketplace.countInstalls`: true send, false never, null not asked yet. */
+  countInstalls: boolean | null
 }
 export type ViewOrSetup = View | { status: 'setup'; reason: string }
 
-export type InstallResult = { status: 'done'; version: string } | { status: 'trust'; author: string }
+export type InstallResult =
+  | { status: 'done'; version: string }
+  | { status: 'trust'; author: string }
+  | { status: 'consent' }
+export type UpdateResult = { status: 'done'; version: string } | { status: 'consent' }
 
 export const ViewAction = actionRef<{ refresh?: boolean } | null, ViewOrSetup>('marketplace', 'view')
-export const InstallAction = actionRef<{ id: string; trust?: boolean }, InstallResult>('marketplace', 'install')
-export const UpdateAction = actionRef<{ id: string }, { version: string }>('marketplace', 'update')
+export const InstallAction = actionRef<{ id: string; trust?: boolean; count?: boolean }, InstallResult>('marketplace', 'install')
+export const UpdateAction = actionRef<{ id: string; count?: boolean }, UpdateResult>('marketplace', 'update')
 export const UninstallAction = actionRef<{ id: string }, null>('marketplace', 'uninstall')
 export const PinAction = actionRef<{ id: string; pinned: boolean }, null>('marketplace', 'pin')
+export const SetCountAction = actionRef<{ count: boolean }, null>('marketplace', 'setCount')

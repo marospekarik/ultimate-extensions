@@ -5,8 +5,23 @@ The **Market** surface lists the catalogue with search, a category filter and th
 - **Install** downloads the release, checks its sha256 against the catalogue, unpacks it into a temporary folder, checks it holds only `<id>/` with a matching `ultimate.json`, and moves it into `~/.ultimate/extensions/<id>/`. The extension turns on at once. A first install from a new author asks "Trust <author>?" first.
 - **Update** appears when a newer version fits your Ultimate and the extension is not pinned. Nothing updates on its own. The old folder stays until the new one is in place.
 - **Uninstall** and **Pin** work only on extensions the marketplace installed, recorded in `~/.ultimate/extensions.lock.json`.
+- A **block list** (`blocked.json`, beside the catalogue) names extensions the registry took down. A blocked extension that you installed shows a red "Blocked" tag and a note with the reason, the date and a link to the report. The Market never deletes or turns off a blocked extension. You can uninstall it. The Market refuses to install or update a blocked extension.
 - Built-in names and folders you made by hand are never replaced.
 
 Listings are not reviewed. Extensions run with your full rights.
 
 The catalogue URL is a user setting: `{ "marketplace": { "catalogue": "https://…/catalogue/v1.json" } }` in `~/.ultimate/settings.json` (an absolute path or a `file://` URL works too). The default is `https://ultimate-extensions.pages.dev/catalogue/v1.json`; `stats.json` is read from the same base. The last good copy is cached and shown with its fetch time.
+
+## Install count (opt in)
+
+The Market asks once: "Count this install?" Nothing is sent before you say yes, and nothing is sent after a no.
+
+- After a successful install or update, the Market sends one ping to `https://ultimate-extensions-installs.maros-pekarik.workers.dev/ping`.
+- The ping holds four fields: the extension `id`, its `version`, a random `install` id and the `event` (`install` or `update`). It holds no project data and no user data.
+- The install id is a random UUID in `~/.ultimate/marketplace-install-id`. It is made on first use.
+- A failed ping never stops an install.
+- To turn it off, use the "Count my installs" switch in the Market. You can also set `{ "marketplace": { "countInstalls": false } }` in `~/.ultimate/settings.json`. Delete the key to be asked again.
+- `marketplace.installsUrl` replaces the ping URL (for tests).
+- Details: https://ultimate-extensions.pages.dev/policy/#privacy
+
+The list shows the install count when the counter has one, and the download count if not. The detail page shows both.

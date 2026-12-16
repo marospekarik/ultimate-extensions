@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -36,6 +38,12 @@ jobs:
           tar -czf "${{ steps.meta.outputs.id }}-${{ steps.meta.outputs.version }}.tar.gz" \
             --exclude=node_modules --exclude=.git --exclude='*.log' \
             "${{ steps.meta.outputs.id }}"
+
+      # Lets the catalogue show that this archive came from this workflow.
+      - name: Attest the archive
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.meta.outputs.id }}-${{ steps.meta.outputs.version }}.tar.gz
 
       - name: Create the release
         env:

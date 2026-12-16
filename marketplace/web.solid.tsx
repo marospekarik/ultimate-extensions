@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button.solid.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog.solid.tsx'
 import { Input } from '@/components/ui/input.solid.tsx'
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control.solid.tsx'
+import { Switch as Toggle } from '@/components/ui/switch.solid.tsx'
 import {
   api,
   cn,
@@ -22,7 +23,7 @@ import {
   useViewport,
 } from '@/sdk/solid'
 import { permissionText } from './permissions.ts'
-import { InstallAction, PinAction, UninstallAction, UpdateAction, ViewAction } from './refs.ts'
+import { InstallAction, PinAction, SetCountAction, UninstallAction, UpdateAction, ViewAction } from './refs.ts'
 import type { Row, View } from './refs.ts'
 
 const SURFACE = 'marketplace'
@@ -73,6 +74,9 @@ function Card(props: { row: Row; onOpen: () => void }) {
     >
       <span class="flex items-center gap-2">
         <span class="min-w-0 truncate text-[13px] font-medium">{entry().name}</span>
+        <Show when={props.row.blocked}>
+          <Tag tone="danger">Blocked</Tag>
+        </Show>
         <Show when={props.row.update}>
           <Tag tone="warning">update</Tag>
         </Show>
@@ -90,8 +94,15 @@ function Card(props: { row: Row; onOpen: () => void }) {
       <span class="mt-1 flex gap-2 font-mono text-[10.5px] text-muted-foreground/70">
         <span>{entry().author.login}</span>
         <span>· {label(entry().category)}</span>
-        <Show when={props.row.downloads > 0}>
-          <span>· {props.row.downloads} downloads</span>
+        <Show
+          fallback={
+            <Show when={props.row.downloads > 0}>
+              <span>· {props.row.downloads} downloads</span>
+            </Show>
+          }
+          when={props.row.installs !== null}
+        >
+          <span>· {props.row.installs} installs</span>
         </Show>
       </span>
     </Button>
@@ -176,11 +187,73 @@ function TrustDialog(props: { author: string | null; busy: boolean; onCancel: ()
   )
 }
 
-function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (message: string) => void }) {
+function BlockNote(props: { row: Row }) {
+  return (
+    <Show when={props.row.blocked}>
+      {(block) => (
+        <div class="mt-4 rounded-md border border-destructive/40 px-3 py-2 text-[12.5px]" role="alert">
+          <p class="flex items-center gap-2">
+            <Tag tone="danger">Blocked</Tag>
+            <span class="font-medium text-destructive">{block().reason}</span>
+            <span class="font-mono text-[10.5px] text-muted-foreground">{block().blockedAt}</span>
+          </p>
+          <p class="mt-1">{block().note}</p>
+          <Show when={block().issue}>
+            {(issue) => (
+              <p class="mt-1 font-mono text-[11px]">
+                <a class="underline-offset-2 hover:underline" href={issue()} rel="noreferrer" target="_blank">
+                  Report
+                </a>
+              </p>
+            )}
+          </Show>
+          <Show when={props.row.installed}>
+            <p class="mt-1 text-muted-foreground">The Market does not remove it. Uninstall it if you do not trust it.</p>
+          </Show>
+        </div>
+      )}
+    </Show>
+  )
+}
+
+function ConsentDialog(props: { open: boolean; busy: boolean; onAnswer: (count: boolean) => void }) {
+  return (
+    <Dialog onOpenChange={() => {}} open={props.open}>
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle class="text-[15px]">Count this install?</DialogTitle>
+          <DialogDescription class="text-[13px]">
+            Help authors see how many people use their extension. The Market then sends one ping when you install or update:
+            the extension id, its version and a random install id. It sends no project or user data. You can turn this off at
+            any time.
+          </DialogDescription>
+        </DialogHeader>
+        <div class="flex justify-end gap-2">
+          <Button disabled={props.busy} onClick={() => props.onAnswer(false)} size="sm" variant="ghost">
+            Don't send
+          </Button>
+          <Button disabled={props.busy} onClick={() => props.onAnswer(true)} size="sm" variant="outline">
+            Send
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function Detail(props: {
+  row: Row
+  level: number
+  ultimate: string
+  onChanged: (message: string) => void
+  onSettled: () => void
+}) {
   const entry = () => props.row.entry
   const [busy, setBusy] = createSignal<string | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [trust, setTrust] = createSignal<string | null>(null)
+  // The consent dialog asks once; `trusted` carries the trust answer across it.
+  const [consent, setConsent] = createSignal<{ kind: 'install' | 'update'; trusted: boolean } | null>(null)
   const act = async (what: string, call: () => Promise<string | null>) => {
     setBusy(what)
     setError(null)
@@ -193,16 +266,39 @@ function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (
       setBusy(null)
     }
   }
-  const install = (trusted: boolean) =>
+  const install = (trusted: boolean, count?: boolean) =>
     act('install', async () => {
-      const result = await api.action(InstallAction, { id: entry().id, trust: trusted })
+      const result = await api.action(InstallAction, { id: entry().id, trust: trusted, count })
       if (result.status === 'trust') {
         setTrust(result.author)
+        return null
+      }
+      if (result.status === 'consent') {
+        setTrust(null)
+        setConsent({ kind: 'install', trusted })
         return null
       }
       setTrust(null)
       return `Installed ${entry().name} ${result.version}. It is on now.`
     })
+  const update = (to: string, count?: boolean) =>
+    act('update', async () => {
+      const result = await api.action(UpdateAction, { id: entry().id, count })
+      if (result.status === 'consent') {
+        setConsent({ kind: 'update', trusted: false })
+        return null
+      }
+      return `Updated ${entry().name} to ${to}.`
+    })
+  // The answer is saved before the install runs, so the switch follows it even when the install fails.
+  const answer = async (count: boolean) => {
+    const asked = consent()
+    setConsent(null)
+    if (!asked) return
+    if (asked.kind === 'update') await update(props.row.offer?.version ?? '', count)
+    else await install(asked.trusted, count)
+    props.onSettled()
+  }
   return (
     <>
       <Show when={entry().screenshots?.length}>
@@ -230,6 +326,12 @@ function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (
               {entry().author.login}
             </a>
             <span>· v{props.row.installed?.version ?? props.row.offer?.version ?? entry().latest}</span>
+            <Show when={props.row.installs !== null}>
+              <span>· {props.row.installs} installs</span>
+            </Show>
+            <Show when={props.row.installs30d !== null}>
+              <span>· {props.row.installs30d} in 30 days</span>
+            </Show>
             <span>· {props.row.downloads} downloads</span>
             <Show when={entry().license}>
               <span>· {entry().license}</span>
@@ -251,13 +353,18 @@ function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (
           <CompatNote row={props.row} />
         </div>
       </div>
+      <BlockNote row={props.row} />
 
       <div class="mt-4 flex flex-wrap items-center gap-2">
         <Show
           fallback={
             <Show
-              fallback={<p class="text-[12.5px] text-warning">Not compatible with your Ultimate.</p>}
-              when={props.row.offer}
+              fallback={
+                <Show when={!props.row.blocked}>
+                  <p class="text-[12.5px] text-warning">Not compatible with your Ultimate.</p>
+                </Show>
+              }
+              when={!props.row.blocked && props.row.offer}
             >
               {(offer) => (
                 <Button
@@ -274,18 +381,9 @@ function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (
         >
           {(own) => (
             <>
-              <Show when={props.row.update && props.row.offer}>
+              <Show when={!props.row.blocked && props.row.update && props.row.offer}>
                 {(offer) => (
-                  <Button
-                    disabled={busy() !== null}
-                    onClick={() =>
-                      act('update', async () => {
-                        await api.action(UpdateAction, { id: entry().id })
-                        return `Updated ${entry().name} to ${offer().version}.`
-                      })
-                    }
-                    size="sm"
-                  >
+                  <Button disabled={busy() !== null} onClick={() => update(offer().version)} size="sm">
                     {busy() === 'update' ? 'Updating…' : `Update to ${offer().version}`}
                   </Button>
                 )}
@@ -363,6 +461,7 @@ function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (
           </Show>
         </p>
       </Section>
+      <ConsentDialog busy={busy() !== null} onAnswer={answer} open={consent() !== null} />
       <TrustDialog
         author={trust()}
         busy={busy() === 'install'}
@@ -403,6 +502,7 @@ function Marketplace() {
       (row) =>
         (tab() === 'all' || (tab() === 'installed' ? row.installed : row.update)) &&
         (!row.compat?.hidden || row.installed) &&
+        (!row.blocked || row.installed) &&
         (!category() || row.entry.category === category()) &&
         (!text || `${row.entry.name} ${row.entry.id} ${row.entry.description} ${row.entry.author.login}`.toLowerCase().includes(text)),
     )
@@ -416,6 +516,10 @@ function Marketplace() {
     } finally {
       setRefreshing(false)
     }
+  }
+  const setCount = async (count: boolean) => {
+    await api.action(SetCountAction, { count })
+    await list.refetch()
   }
   const open = (id: string | null) => {
     setDone(null)
@@ -483,6 +587,21 @@ function Marketplace() {
                           <For each={categories()}>{(name) => <option value={name}>{label(name)}</option>}</For>
                         </select>
                       </div>
+                      <div class="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                        <Toggle
+                          aria-label="Count my installs"
+                          bind={[() => data().countInstalls === true, (on: boolean) => void setCount(on)]}
+                        />
+                        <span>Count my installs</span>
+                        <a
+                          class="ml-auto underline-offset-2 hover:underline"
+                          href="https://ultimate-extensions.pages.dev/policy/#privacy"
+                          rel="noreferrer"
+                          target="_blank"
+                        >
+                          What is sent
+                        </a>
+                      </div>
                       <Show when={data().stale}>
                         <p class="text-[11.5px] text-warning">Showing the last good copy. {data().stale}</p>
                       </Show>
@@ -523,6 +642,7 @@ function Marketplace() {
                                 setDone(message)
                                 void list.refetch()
                               }}
+                              onSettled={() => void list.refetch()}
                               row={row()}
                             />
                           </>
