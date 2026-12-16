@@ -148,9 +148,11 @@ function mergeTask(host: ExtensionHost) {
               throw error
             })
           // `submit` exists only in Maros's fork; upstream's WorkspaceService lacks it, so the merge falls to the agent.
-          if (!('submit' in workspaces) || typeof workspaces.submit !== 'function')
-            throw new Error('This Ultimate has no workspace submit.')
-          await (workspaces as { submit(id: ConversationId, divergence: string, ctx: Parameters<typeof workspaces.ready>[1]): Promise<unknown> }).submit(id, DIVERGENCE, ctx)
+          // Read it through `get`: the service handle is a Proxy without a `has` trap, so `'submit' in` is always false.
+          type Submit = (id: ConversationId, divergence: string, ctx: Parameters<typeof workspaces.ready>[1]) => Promise<unknown>
+          const submit = (workspaces as { submit?: Submit }).submit
+          if (typeof submit !== 'function') throw new Error('This Ultimate has no workspace submit.')
+          await submit(id, DIVERGENCE, ctx)
           change = { state: 'queued' }
         } catch (error) {
           change = failure(error)
