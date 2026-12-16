@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { answerPath, differences, noteFor, parsePath, reminder, REMINDER_MS, sharePath } from '../cards.ts'
+import { answerPath, differences, shortPicks, noteFor, parsePath, reminder, REMINDER_MS, sharePath } from '../cards.ts'
 import type { Question, Reply, Share } from '../cards.ts'
 import { commitAndPush, ensureClone, publicRefusal, readCards, REMOTE_REF, parseSigners } from '../channel.ts'
 import type { Git } from '../channel.ts'
@@ -126,4 +126,8 @@ test('only card files parse as channel paths', () => {
   assert.deepEqual(parsePath('cards/forma.cam-1-x/share-2-0.webp'), { card: 'forma.cam-1-x', kind: 'image', n: 2 })
   assert.equal(parsePath('founders'), undefined)
   assert.equal(parsePath('cards/../x/share-1.json'), undefined)
+})
+
+test('short picks name the key and the label', () => {
+  assert.equal(shortPicks(questions, [{ question: 'Which channel?', answer: 'Git' }, { question: 'Ship it?', answer: 'Yes' }]), '1a Git · Yes')
 })

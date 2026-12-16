@@ -48,6 +48,7 @@ import type { Git, Verified } from './channel.ts'
 
 const TICK_MS = 2 * 60_000
 const FRESH_MS = 20_000
+const RECENT_MS = 60 * 60_000
 const IMAGE_BYTES = 400 * 1024
 const IMAGE_PX = 1600
 
@@ -81,7 +82,7 @@ async function settingOf(host: ExtensionHost): Promise<Setting | string> {
 }
 
 type Local = {
-  shared: { [messageId: string]: { card: string; rev: number; at: string } }
+  shared: { [messageId: string]: { card: string; rev: number; at: string; closedAt?: string } }
   answered: { [card: string]: { rev: number; answers: Answer[]; note?: string; at: string } }
   pending: { card: string; files: { path: string; content: string; base64?: true }[]; message: string }[]
 }
@@ -287,6 +288,7 @@ async function refresh(host: ExtensionHost, fetch: boolean): Promise<View> {
     await closeAnswered(host, setting, git, cards, local)
     state.view = viewFrom(host, setting, cards, setup, local, state.offline)
     state.viewAt = Date.now()
+    keepNotes(host, setting, local, state.view)
     return state.view
   })
 }
@@ -346,12 +348,19 @@ async function closeAnswered(host: ExtensionHost, setting: Setting, git: Git, ca
   for (const [id, s] of Object.entries(local.shared)) {
     const message = log?.messages.find((m) => m.id === Number(id))
     const card = cards.get(s.card)
-    if (!card || card.closed) continue
+    if (!card || card.closed) {
+      if (card?.closed && !s.closedAt) {
+        s.closedAt = now()
+        changed = true
+      }
+      continue
+    }
     const open = message && message.state !== 'answered' && message.state !== 'dismissed'
     if (open) continue
     const reason: Closed['reason'] = message?.state === 'answered' ? (card.theirs ? 'answered' : 'alone') : 'withdrawn'
     const closed: Closed = { type: 'closed', card: s.card, by: setting.me, reason, at: now() }
     await send(host, setting, git, local, { card: s.card, files: [{ path: closedPath(s.card), content: JSON.stringify(closed, null, 2) }], message: `collab: ${setting.me} closes ${s.card} (${reason})` })
+    s.closedAt = closed.at
     changed = true
   }
   if (changed) await writeLocal(host, local)
@@ -504,17 +513,11 @@ export const actions = {
 
 // ---------- the asker's reply carries the partner's answer ----------
 
-/** Off the Session line: the note each shared card's reply will carry, from the channel as it is now. */
-async function prepareNotes(host: ExtensionHost) {
-  const saved = await readLocal(host)
-  const log = await host.harness().snapshot(Messages, ROOT_CONVERSATION_ID, context)
-  const waiting = Object.keys(saved.shared).some((id) => log?.messages.some((m) => m.id === Number(id) && m.state === 'delivered'))
-  if (!waiting) return
-  const setting = await settingOf(host)
-  if (typeof setting === 'string' || (inPreview() && !localRepo(setting.repo))) return
-  const view = await refresh(host, true)
-  const notes = stateOf(host).notes
-  for (const id of Object.keys(saved.shared)) {
+/** The note each recently shared card's reply will carry, from the view the user last saw. */
+function keepNotes(host: ExtensionHost, setting: Setting, local: Local, view: View) {
+  const notes = new Map<number, (mine: Answer[]) => string>()
+  for (const [id, s] of Object.entries(local.shared)) {
+    if (s.closedAt && Date.now() - Date.parse(s.closedAt) > RECENT_MS) continue
     const card = view.outgoing[id]
     notes.set(Number(id), (mine) =>
       noteFor({
@@ -527,6 +530,7 @@ async function prepareNotes(host: ExtensionHost) {
       }),
     )
   }
+  stateOf(host).notes = notes
 }
 
 /** The note that joins the user's reply to a shared card in the same placement, so the branch reads both answers. */
@@ -560,9 +564,6 @@ export default function collab(host: ExtensionHost) {
     hooks: [
       hook(GenerationTask, {
         // Pi upstream: @earendil-works/pi-durable@1.10.0 — patched transactional beforeInput hook.
-        prepareInput: async () => {
-          await prepareNotes(host).catch((error: unknown) => host.notice(`Collab: ${(error as Error).message}`))
-        },
         beforeInput: (input) => {
           const note = partnerNote(host, input)
           if (!note) return undefined

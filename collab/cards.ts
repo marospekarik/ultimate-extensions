@@ -103,7 +103,8 @@ export function shortPicks(questions: Question[], given: Answer[]): string {
       const q = questions.find((x) => x.text === question)
       const labels = [answer].flat()
       const keys = (q?.options ?? []).flatMap((o) => (o.key && labels.includes(o.label) ? [o.key] : []))
-      return q?.ref && keys.length === labels.length ? `${q.ref}${keys.join(',')}` : labels.join(', ')
+      const head = q?.ref && keys.length === labels.length ? `${q.ref}${keys.join(',')} ` : ''
+      return `${head}${labels.join(', ')}`
     })
     .join(' · ')
 }

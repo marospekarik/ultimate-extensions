@@ -153,7 +153,7 @@ function Pane(props: { card: CardView; partner: string; refresh: () => Promise<u
   const id = () => cardMessageId(props.card.card)
   const message = (): Message => ({
     id: id(),
-    from: 'remote',
+    from: 'user',
     to: 'user',
     text: props.card.text,
     at: Date.parse(props.card.at),
