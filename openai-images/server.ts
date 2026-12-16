@@ -2,7 +2,9 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createProvider } from '@earendil-works/pi-ai/models'
-import { defineExtension } from '@earendil-works/pi-durable'
+import { defineExtension, defineTool } from '@earendil-works/pi-durable'
+import { arr, obj, opt, str } from '@earendil-works/pi-schema'
+import { makeConcepts } from './concepts.ts'
 import { generateImages, KEY } from './images.ts'
 
 const PROVIDER = 'openai-images'
@@ -82,5 +84,28 @@ export default function openaiImages(host: Host) {
     if (host.modelRuntime.getRegisteredNativeProvider(PROVIDER) === provider)
       host.modelRuntime.unregisterProvider(PROVIDER)
   })
-  return defineExtension({ name: 'openai-images' })
+  const generateImage = defineTool({
+    name: 'generate_image',
+    description:
+      'Make 1 to 3 design concepts with gpt-image, one per prompt, in parallel. Saves each as <cwd>/.ultimate/design/concepts/<name>-<n>.jpg, returns the images, and logs the cost of each call to ~/.ultimate/openai-images/usage-<month>.jsonl. The concept-images skill says when and how to use it.',
+    parameters: obj({
+      prompts: arr(str({ minLength: 1 }), { minItems: 1, maxItems: 3, description: 'One full prompt per concept' }),
+      name: str({ pattern: '^[a-z0-9][a-z0-9-]*$', description: 'File name stem, like `settings-redesign`' }),
+      references: opt(arr(str(), { maxItems: 4, description: 'Reference image paths, relative to cwd (the Image style ones)' })),
+      model: opt(str({ description: 'gpt-image-2.6-flare (default), gpt-image-2.6-sunburst or gpt-image-2' })),
+      size: opt(str({ description: '1024x1024 (default), 1536x1024 (wide) or 1024x1536 (tall, phone)' })),
+      quality: opt(str({ description: 'low, medium (default) or high' })),
+    }),
+    async execute(args, api, context) {
+      if (!api.env) throw new Error('No execution environment is configured')
+      const { text, images } = await makeConcepts(args, {
+        cwd: api.env.cwd,
+        logDir: join(host.userHome, '.ultimate/openai-images'),
+        apiKey: await readKey(host.userHome),
+        signal: context?.abortSignal,
+      })
+      return { output: [{ type: 'text' as const, text }, ...images] }
+    },
+  })
+  return defineExtension({ name: 'openai-images', tools: [generateImage] })
 }

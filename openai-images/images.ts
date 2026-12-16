@@ -43,6 +43,9 @@ function request(model: Model, input: Block[], options: Options): {
     prompt,
     ...(options.size ? { size: options.size } : {}),
     ...(typeof options.metadata?.quality === 'string' ? { quality: options.metadata.quality } : {}),
+    ...(typeof options.metadata?.output_format === 'string'
+      ? { output_format: options.metadata.output_format }
+      : {}),
   }
   if (!images.length)
     return {
@@ -109,8 +112,10 @@ export async function generateImages(
     if (!response.ok)
       throw new Error(`OpenAI ${response.status}: ${parsed.error?.message ?? 'request failed'}`)
     result.usage = usageOf(parsed)
+    const format = options.metadata?.output_format
+    const mimeType = format === 'jpeg' || format === 'webp' ? `image/${format}` : 'image/png'
     for (const item of parsed.data ?? [])
-      if (item.b64_json) result.output.push({ type: 'image', data: item.b64_json, mimeType: 'image/png' })
+      if (item.b64_json) result.output.push({ type: 'image', data: item.b64_json, mimeType })
     if (!result.output.length) throw new Error('OpenAI returned no images')
   } catch (error) {
     result.stopReason = options.signal?.aborted ? 'aborted' : 'error'
