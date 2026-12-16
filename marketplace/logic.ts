@@ -1,0 +1,197 @@
+/** Pure logic of the marketplace: ranges, levels, the lock file, update choice and archive checks. No app imports. */
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+export type CatalogueVersion = {
+  version: string
+  tag: string
+  sdk: string
+  url: string
+  sha256: string
+  size?: number
+  publishedAt?: string
+}
+
+export type CatalogueEntry = {
+  id: string
+  name: string
+  description: string
+  category: string
+  author: { login: string; url?: string }
+  repo: string
+  path?: string
+  license?: string
+  requires?: string[]
+  permissions?: string[]
+  screenshots?: string[]
+  readme?: string
+  createdAt?: string
+  updatedAt?: string
+  latest: string
+  versions: CatalogueVersion[]
+}
+
+export type Compat = { levels: { level: number; from: string }[]; pinned?: string }
+export type Catalogue = { schema: number; generatedAt: string; compat: Compat; extensions: CatalogueEntry[] }
+
+export type LockEntry = {
+  version: string
+  sha256: string
+  source: string
+  tag: string
+  installedAt: string
+  pinned: boolean
+}
+export type Lock = { version: 1; extensions: Record<string, LockEntry> }
+
+// ── Versions and ranges ──
+
+/** `X.Y.Z` or a tag such as `v2026.12.1` as numbers; null when it is neither. */
+export function parseVersion(text: string): number[] | null {
+  const match = /^v?(\d+(?:\.\d+)*)$/.exec(text.trim())
+  return match ? match[1]!.split('.').map(Number) : null
+}
+
+export function compareVersions(a: string, b: string): number {
+  const left = parseVersion(a)
+  const right = parseVersion(b)
+  if (!left || !right) throw new Error(`Not a version: ${!left ? a : b}`)
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0)
+    if (diff) return Math.sign(diff)
+  }
+  return 0
+}
+
+/** True when `level` satisfies the range: comparators split by spaces (`>=N`, `>N`, `<=N`, `<N`, `=N`) or `*`. */
+export function satisfies(level: number, range: string): boolean {
+  const parts = range.trim().split(/\s+/).filter(Boolean)
+  if (!parts.length) return false
+  return parts.every((part) => {
+    if (part === '*') return true
+    const match = /^(>=|<=|>|<|=)(\d+)$/.exec(part)
+    if (!match) return false
+    const n = Number(match[2])
+    switch (match[1]) {
+      case '>=':
+        return level >= n
+      case '>':
+        return level > n
+      case '<=':
+        return level <= n
+      case '<':
+        return level < n
+      default:
+        return level === n
+    }
+  })
+}
+
+/** The API level of an Ultimate package version: the highest level whose `from` tag is at or before its tag. 0 below all. */
+export function levelOf(ultimateVersion: string, compat: Compat): number {
+  const tag = `v${ultimateVersion.replace(/^v/, '')}`
+  let level = 0
+  for (const entry of compat.levels)
+    if (compareVersions(entry.from, tag) <= 0 && entry.level > level) level = entry.level
+  return level
+}
+
+/** The newest version whose sdk range holds the level, or null. `versions` order is not trusted. */
+export function chooseVersion(entry: CatalogueEntry, level: number): CatalogueVersion | null {
+  let best: CatalogueVersion | null = null
+  for (const version of entry.versions) {
+    if (!parseVersion(version.version) || !satisfies(level, version.sdk)) continue
+    if (!best || compareVersions(version.version, best.version) > 0) best = version
+  }
+  return best
+}
+
+// ── The lock file ──
+
+export function readLock(path: string): Lock {
+  if (!existsSync(path)) return { version: 1, extensions: {} }
+  const data = JSON.parse(readFileSync(path, 'utf8')) as Partial<Lock>
+  if (data.version !== 1 || typeof data.extensions !== 'object' || !data.extensions)
+    throw new Error(`${path} is not a version 1 lock file.`)
+  return { version: 1, extensions: data.extensions }
+}
+
+export const lockText = (lock: Lock) => `${JSON.stringify(lock, null, 2)}\n`
+
+/** One entry after the other: the lock owns an id only when it has an entry. */
+export const owns = (lock: Lock, id: string) => Object.hasOwn(lock.extensions, id)
+
+export type UpdateInfo = { id: string; from: string; to: CatalogueVersion }
+
+/** Installed, unpinned ids with a newer compatible version in the catalogue. */
+export function selectUpdates(catalogue: Catalogue, lock: Lock, level: number): UpdateInfo[] {
+  const updates: UpdateInfo[] = []
+  for (const entry of catalogue.extensions) {
+    const installed = lock.extensions[entry.id]
+    if (!installed || installed.pinned) continue
+    const offer = chooseVersion(entry, level)
+    if (offer && compareVersions(offer.version, installed.version) > 0)
+      updates.push({ id: entry.id, from: installed.version, to: offer })
+  }
+  return updates
+}
+
+// ── Install rules ──
+
+export const sha256Of = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
+export function checkSha(bytes: Uint8Array, expected: string) {
+  const actual = sha256Of(bytes)
+  if (actual !== expected.toLowerCase())
+    throw new Error(`The download does not match the catalogue (sha256 ${actual.slice(0, 12)}… instead of ${expected.slice(0, 12)}…). Nothing was installed.`)
+  return actual
+}
+
+export const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-z][a-z0-9-]{1,39}$/.test(id)
+
+/** Refuse built-in names and folders the lock does not own. `folderExists` is read from disk by the caller. */
+export function checkTarget(id: string, builtIns: ReadonlySet<string>, lock: Lock, folderExists: boolean) {
+  if (!validId(id)) throw new Error(`"${String(id)}" is not a valid extension id.`)
+  if (builtIns.has(id)) throw new Error(`"${id}" is a built-in Ultimate extension and cannot be replaced.`)
+  if (folderExists && !owns(lock, id))
+    throw new Error(`~/.ultimate/extensions/${id} already exists and was not installed by the marketplace. Move it away first.`)
+}
+
+/** Archive entry names and kinds (the first letter of tar's mode column). Throws on anything unsafe. */
+export function checkArchiveEntries(id: string, entries: { name: string; type: string }[]) {
+  if (!entries.length) throw new Error('The archive is empty.')
+  for (const { name, type } of entries) {
+    if (type !== '-' && type !== 'd') throw new Error(`The archive holds a link or special file: ${name}`)
+    if (name.startsWith('/') || /^[a-zA-Z]:/.test(name) || name.includes('\\') || name.includes('\0'))
+      throw new Error(`The archive holds an absolute or odd path: ${name}`)
+    const parts = name.split('/')
+    if (parts.includes('..')) throw new Error(`The archive holds a path with "..": ${name}`)
+    const clean = parts.filter((part) => part && part !== '.')
+    if (clean[0] !== id) throw new Error(`The archive must hold only the folder ${id}/, found: ${name}`)
+  }
+}
+
+/** The manifest of an unpacked folder must name the id and version the catalogue promised. */
+export function checkManifest(text: string, id: string, version: string) {
+  let manifest: { id?: unknown; version?: unknown }
+  try {
+    manifest = JSON.parse(text)
+  } catch {
+    throw new Error('ultimate.json is missing or is not valid JSON.')
+  }
+  if (manifest.id !== id) throw new Error(`ultimate.json names the id "${String(manifest.id)}", not "${id}".`)
+  if (manifest.version !== version)
+    throw new Error(`ultimate.json is version "${String(manifest.version)}", not "${version}".`)
+}
+
+/** Where a catalogue's stats live: `<base>/catalogue/v1.json` → `<base>/stats.json`; otherwise beside the file. */
+export const statsSource = (source: string) =>
+  /\/catalogue\/[^/]+$/.test(source)
+    ? source.replace(/\/catalogue\/[^/]+$/, '/stats.json')
+    : source.replace(/[^/]+$/, 'stats.json')
+
+export const trustedAuthors = (lock: Lock) =>
+  new Set(Object.values(lock.extensions).map((entry) => entry.source.split('/')[0]!.toLowerCase()))
+
+export const lockPath = (userHome: string) => join(userHome, '.ultimate', 'extensions.lock.json')

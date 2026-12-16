@@ -1,0 +1,509 @@
+/** @jsxImportSource @solidjs/web */
+import { ArrowLeftIcon, CheckIcon, PackageIcon, PinIcon, RefreshCwIcon, ShieldAlertIcon } from '@lucide/solid'
+import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js'
+import type { JSX } from '@solidjs/web'
+import { Button } from '@/components/ui/button.solid.tsx'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog.solid.tsx'
+import { Input } from '@/components/ui/input.solid.tsx'
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control.solid.tsx'
+import {
+  api,
+  cn,
+  Conversation,
+  defineWebExtension,
+  Dock,
+  errorMessage,
+  formatAgo,
+  Header,
+  StatusLine,
+  useAction,
+  useExtensionUiState,
+  useNow,
+  useViewport,
+} from '@/sdk/solid'
+import { permissionText } from './permissions.ts'
+import { InstallAction, PinAction, UninstallAction, UpdateAction, ViewAction } from './refs.ts'
+import type { Row, View } from './refs.ts'
+
+const SURFACE = 'marketplace'
+type Tab = 'all' | 'installed' | 'updates'
+
+function Tag(props: { children: JSX.Element; tone?: 'warning' | 'success' }) {
+  return (
+    <span
+      class={cn(
+        'shrink-0 rounded-sm border px-1 font-mono text-[10.5px] leading-[1.5]',
+        props.tone === 'warning' && 'border-warning/40 text-warning',
+        props.tone === 'success' && 'border-success/40 text-success',
+        !props.tone && 'border-border/70 text-muted-foreground',
+      )}
+    >
+      {props.children}
+    </span>
+  )
+}
+
+function Quiet(props: { children: JSX.Element }) {
+  return <p class="px-4 py-10 text-center font-mono text-[11.5px] text-muted-foreground/70">{props.children}</p>
+}
+
+function Section(props: { title: string; children: JSX.Element }) {
+  return (
+    <section class="mt-5">
+      <h3 class="mb-2 font-mono text-[10.5px] tracking-wider text-muted-foreground/80 uppercase">{props.title}</h3>
+      {props.children}
+    </section>
+  )
+}
+
+const label = (id: string) => id.replace(/-/g, ' ')
+
+// ── The list ──
+
+function Card(props: { row: Row; onOpen: () => void }) {
+  const entry = () => props.row.entry
+  return (
+    <Button
+      aria-label={`Open ${entry().name}`}
+      class="block h-auto w-full rounded-none border-b border-border/50 px-4 py-2.5 text-left font-normal whitespace-normal hover:bg-accent/60 pointer-coarse:py-3.5"
+      onClick={props.onOpen}
+      size={null}
+      variant={null}
+    >
+      <span class="flex items-center gap-2">
+        <span class="min-w-0 truncate text-[13px] font-medium">{entry().name}</span>
+        <Show when={props.row.update}>
+          <Tag tone="warning">update</Tag>
+        </Show>
+        <Show when={props.row.installed}>
+          {(own) => <Tag tone="success">{own().pinned ? 'pinned' : 'installed'}</Tag>}
+        </Show>
+        <Show when={!props.row.offer}>
+          <Tag>not compatible</Tag>
+        </Show>
+        <span class="ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground">
+          {props.row.installed?.version ?? entry().latest}
+        </span>
+      </span>
+      <span class="mt-0.5 line-clamp-2 block text-[12px] leading-snug text-muted-foreground">{entry().description}</span>
+      <span class="mt-1 flex gap-2 font-mono text-[10.5px] text-muted-foreground/70">
+        <span>{entry().author.login}</span>
+        <span>· {label(entry().category)}</span>
+        <Show when={props.row.downloads > 0}>
+          <span>· {props.row.downloads} downloads</span>
+        </Show>
+      </span>
+    </Button>
+  )
+}
+
+// ── The detail ──
+
+function TrustDialog(props: { author: string | null; busy: boolean; onCancel: () => void; onTrust: () => void }) {
+  return (
+    <Dialog onOpenChange={(open) => !open && !props.busy && props.onCancel()} open={props.author !== null}>
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle class="text-[15px]">Trust {props.author}?</DialogTitle>
+          <DialogDescription class="text-[13px]">
+            This is your first install from this author. Their code runs with your full rights. Listings are not reviewed.
+          </DialogDescription>
+        </DialogHeader>
+        <div class="flex justify-end gap-2">
+          <Button disabled={props.busy} onClick={props.onCancel} size="sm" variant="ghost">
+            Cancel
+          </Button>
+          <Button
+            data-agent-confirm="Installs third-party code that runs with your full rights."
+            disabled={props.busy}
+            onClick={props.onTrust}
+            size="sm"
+          >
+            {props.busy ? 'Installing…' : `Trust ${props.author} and install`}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function Detail(props: { row: Row; onChanged: (message: string) => void }) {
+  const entry = () => props.row.entry
+  const [busy, setBusy] = createSignal<string | null>(null)
+  const [error, setError] = createSignal<string | null>(null)
+  const [trust, setTrust] = createSignal<string | null>(null)
+  const act = async (what: string, call: () => Promise<string | null>) => {
+    setBusy(what)
+    setError(null)
+    try {
+      const message = await call()
+      if (message) props.onChanged(message)
+    } catch (caught) {
+      setError(errorMessage(caught))
+    } finally {
+      setBusy(null)
+    }
+  }
+  const install = (trusted: boolean) =>
+    act('install', async () => {
+      const result = await api.action(InstallAction, { id: entry().id, trust: trusted })
+      if (result.status === 'trust') {
+        setTrust(result.author)
+        return null
+      }
+      setTrust(null)
+      return `Installed ${entry().name} ${result.version}. It is on now.`
+    })
+  return (
+    <>
+      <div class="flex items-start gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="text-[16px] leading-tight font-semibold">{entry().name}</h2>
+          <p class="mt-1 text-[13px] text-muted-foreground">{entry().description}</p>
+          <p class="mt-1.5 flex flex-wrap gap-x-2 font-mono text-[11px] text-muted-foreground">
+            <a class="hover:underline" href={entry().author.url} rel="noreferrer" target="_blank">
+              {entry().author.login}
+            </a>
+            <span>· v{props.row.installed?.version ?? props.row.offer?.version ?? entry().latest}</span>
+            <span>· {props.row.downloads} downloads</span>
+            <Show when={entry().license}>
+              <span>· {entry().license}</span>
+            </Show>
+          </p>
+        </div>
+      </div>
+
+      <div class="mt-4 flex flex-wrap items-center gap-2">
+        <Show
+          fallback={
+            <Show
+              fallback={<p class="text-[12.5px] text-warning">Not compatible with your Ultimate.</p>}
+              when={props.row.offer}
+            >
+              {(offer) => (
+                <Button
+                  disabled={busy() !== null}
+                  onClick={() => install(false)}
+                  size="sm"
+                >
+                  {busy() === 'install' ? 'Installing…' : `Install ${offer().version}`}
+                </Button>
+              )}
+            </Show>
+          }
+          when={props.row.installed}
+        >
+          {(own) => (
+            <>
+              <Show when={props.row.update && props.row.offer}>
+                {(offer) => (
+                  <Button
+                    disabled={busy() !== null}
+                    onClick={() =>
+                      act('update', async () => {
+                        await api.action(UpdateAction, { id: entry().id })
+                        return `Updated ${entry().name} to ${offer().version}.`
+                      })
+                    }
+                    size="sm"
+                  >
+                    {busy() === 'update' ? 'Updating…' : `Update to ${offer().version}`}
+                  </Button>
+                )}
+              </Show>
+              <Button
+                aria-label={`${own().pinned ? 'Unpin' : 'Pin'} ${entry().name}`}
+                disabled={busy() !== null}
+                onClick={() =>
+                  act('pin', async () => {
+                    await api.action(PinAction, { id: entry().id, pinned: !own().pinned })
+                    return own().pinned ? `Unpinned ${entry().name}.` : `Pinned ${entry().name} at ${own().version}.`
+                  })
+                }
+                size="sm"
+                variant="outline"
+              >
+                <PinIcon class="size-3.5" />
+                {own().pinned ? 'Unpin' : 'Pin'}
+              </Button>
+              <Button
+                aria-label={`Uninstall ${entry().name}`}
+                data-agent-confirm="Deletes the extension's folder from ~/.ultimate/extensions."
+                disabled={busy() !== null}
+                onClick={() =>
+                  act('uninstall', async () => {
+                    await api.action(UninstallAction, { id: entry().id })
+                    return `Uninstalled ${entry().name}.`
+                  })
+                }
+                size="sm"
+                variant="outline"
+              >
+                {busy() === 'uninstall' ? 'Removing…' : 'Uninstall'}
+              </Button>
+              <span class="font-mono text-[11px] text-muted-foreground">installed {own().version}</span>
+            </>
+          )}
+        </Show>
+      </div>
+      <Show when={error()}>
+        <p class="mt-2 text-[12.5px] text-error">{error()}</p>
+      </Show>
+
+      <p class="mt-4 flex items-start gap-2 rounded-md border border-warning/40 px-3 py-2 text-[12.5px] text-warning">
+        <ShieldAlertIcon class="mt-0.5 size-3.5 shrink-0" />
+        Listings are not reviewed. Extensions run with your full rights.
+      </p>
+
+      <Show when={entry().screenshots?.length}>
+        <div class="mt-4 flex gap-2 overflow-x-auto">
+          <For each={entry().screenshots}>
+            {(url) => (
+              <img
+                alt={`${entry().name} screenshot`}
+                class="max-h-60 max-w-full rounded-md border border-border/70 object-contain"
+                loading="lazy"
+                referrerpolicy="no-referrer"
+                src={url}
+              />
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <Section title="Permissions">
+        <Show
+          fallback={<p class="font-mono text-[11.5px] text-muted-foreground/70">None declared.</p>}
+          when={entry().permissions?.length}
+        >
+          <ul class="space-y-1 text-[12.5px]">
+            <For each={entry().permissions}>
+              {(permission) => (
+                <li class="flex gap-2">
+                  <span class="w-28 shrink-0 font-mono text-[11px] text-muted-foreground">{permission}</span>
+                  {permissionText(permission)}
+                </li>
+              )}
+            </For>
+          </ul>
+          <p class="mt-1 text-[11.5px] text-muted-foreground/70">Declared by the author. Ultimate does not enforce them.</p>
+        </Show>
+      </Section>
+
+      <Show when={entry().requires?.length}>
+        <Section title="Requires">
+          <p class="font-mono text-[12px]">{entry().requires?.join(', ')}</p>
+        </Section>
+      </Show>
+
+      <Section title="Source">
+        <p class="font-mono text-[12px]">
+          <a class="hover:underline" href={`https://github.com/${entry().repo}`} rel="noreferrer" target="_blank">
+            {entry().repo}
+          </a>
+          <Show when={props.row.offer}>
+            {(offer) => <span class="text-muted-foreground"> · {offer().tag} · sha256 {offer().sha256.slice(0, 12)}…</span>}
+          </Show>
+        </p>
+      </Section>
+      <TrustDialog
+        author={trust()}
+        busy={busy() === 'install'}
+        onCancel={() => setTrust(null)}
+        onTrust={() => void install(true)}
+      />
+    </>
+  )
+}
+
+// ── The surface ──
+
+function Marketplace() {
+  const list = useAction(ViewAction, null, { every: 5 * 60_000, focus: true })
+  const [tab, setTab] = useExtensionUiState<Tab>('tab', 'all')
+  const [selected, setSelected] = useExtensionUiState<string | null>('selected', null)
+  const [query, setQuery] = createSignal('')
+  const [category, setCategory] = createSignal('')
+  const [done, setDone] = createSignal<string | null>(null)
+  const [refreshing, setRefreshing] = createSignal(false)
+  const viewport = useViewport()
+  const phone = () => viewport() === 'phone'
+  const now = useNow(60_000)
+  const ok = (): View | undefined => {
+    const data = list.data()
+    return data?.status === 'ok' ? data : undefined
+  }
+  const setup = () => {
+    const data = list.data()
+    return data?.status === 'setup' ? data : undefined
+  }
+  const rows = () => ok()?.rows ?? []
+  const updates = () => rows().filter((row) => row.update).length
+  const categories = createMemo(() => [...new Set(rows().map((row) => row.entry.category))].sort())
+  const shown = createMemo(() => {
+    const text = query().trim().toLowerCase()
+    return rows().filter(
+      (row) =>
+        (tab() === 'all' || (tab() === 'installed' ? row.installed : row.update)) &&
+        (!category() || row.entry.category === category()) &&
+        (!text || `${row.entry.name} ${row.entry.id} ${row.entry.description} ${row.entry.author.login}`.toLowerCase().includes(text)),
+    )
+  })
+  const current = createMemo(() => rows().find((row) => row.entry.id === selected()) ?? null)
+  const refresh = async () => {
+    setRefreshing(true)
+    try {
+      await api.action(ViewAction, { refresh: true })
+      await list.refetch()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+  const open = (id: string | null) => {
+    setDone(null)
+    setSelected(id)
+  }
+  return (
+    <>
+      <Header>
+        <Show when={phone() && current()}>
+          <Button aria-label="All extensions" class="size-7 shrink-0 pointer-coarse:size-9" onClick={() => open(null)} size="icon" variant="ghost">
+            <ArrowLeftIcon class="size-4" />
+          </Button>
+        </Show>
+        <span class="flex min-w-0 items-center gap-2 text-[13px] font-medium">
+          <PackageIcon class="size-4 shrink-0 text-muted-foreground" />
+          <span class="max-md:hidden">Market</span>
+          <Show when={ok()}>
+            {(data) => (
+              <span class="truncate font-mono text-[11.5px] font-normal text-muted-foreground">
+                {data().rows.length} extensions · fetched {formatAgo(Date.parse(data().fetchedAt), now())}
+              </span>
+            )}
+          </Show>
+        </span>
+        <Button
+          aria-label="Refresh the catalogue"
+          class="ml-auto pointer-coarse:size-11"
+          disabled={refreshing()}
+          onClick={() => void refresh()}
+          size="icon-xs"
+          variant="ghost"
+        >
+          <RefreshCwIcon class={cn((refreshing() || list.loading()) && 'animate-spin')} />
+        </Button>
+      </Header>
+      <div class="flex min-h-0 flex-1">
+        <Switch>
+          <Match when={setup()}>{(data) => <Quiet>{data().reason}</Quiet>}</Match>
+          <Match when={list.error() && !list.data()}>
+            <Quiet>{list.error()?.message}</Quiet>
+          </Match>
+          <Match when={!list.data()}>
+            <Quiet>loading…</Quiet>
+          </Match>
+          <Match when={ok()}>
+            {(data) => (
+              <>
+                <Show when={!phone() || !current()}>
+                  <nav class={cn('flex min-h-0 flex-col bg-sidebar', phone() ? 'flex-1' : 'w-96 shrink-0 border-r border-border/70')}>
+                    <div class="space-y-2 border-b border-border/50 px-3 py-2">
+                      <Input aria-label="Search extensions" onValueChange={setQuery} placeholder="Search" value={query()} />
+                      <div class="flex items-center gap-2">
+                        <SegmentedControl aria-label="Show" bind={[tab, setTab]}>
+                          <SegmentedControlItem value="all">All</SegmentedControlItem>
+                          <SegmentedControlItem value="installed">Installed</SegmentedControlItem>
+                          <SegmentedControlItem value="updates">Updates{updates() ? ` ${updates()}` : ''}</SegmentedControlItem>
+                        </SegmentedControl>
+                        <select
+                          aria-label="Category"
+                          class="ml-auto h-7 min-w-0 rounded-md border border-input bg-background px-1.5 font-mono text-[11px]"
+                          onChange={(event) => setCategory(event.currentTarget.value)}
+                          value={category()}
+                        >
+                          <option value="">all categories</option>
+                          <For each={categories()}>{(name) => <option value={name}>{label(name)}</option>}</For>
+                        </select>
+                      </div>
+                      <Show when={data().stale}>
+                        <p class="text-[11.5px] text-warning">Showing the last good copy. {data().stale}</p>
+                      </Show>
+                    </div>
+                    <div class="min-h-0 flex-1 overflow-y-auto">
+                      <Show fallback={<Quiet>Nothing matches.</Quiet>} when={shown().length}>
+                        <For each={shown()} keyed={(row) => row.entry.id}>
+                          {(row) => <Card onOpen={() => open(row().entry.id)} row={row()} />}
+                        </For>
+                      </Show>
+                    </div>
+                  </nav>
+                </Show>
+                <Show when={!phone() || current()}>
+                  <main class="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5 max-md:px-4 max-md:py-4">
+                    <div class="mx-auto max-w-3xl">
+                      <Show fallback={<Quiet>Pick an extension.</Quiet>} when={current()}>
+                        {(row) => (
+                          <>
+                            <Show when={done()}>
+                              {(message) => (
+                                <p class="mb-3 flex items-center gap-2 text-[13px]">
+                                  <CheckIcon class="size-4 text-success" />
+                                  {message()}
+                                </p>
+                              )}
+                            </Show>
+                            <Detail
+                              onChanged={(message) => {
+                                setDone(message)
+                                void list.refetch()
+                              }}
+                              row={row()}
+                            />
+                          </>
+                        )}
+                      </Show>
+                    </div>
+                  </main>
+                </Show>
+              </>
+            )}
+          </Match>
+        </Switch>
+        <Show when={viewport() === 'desktop'}>
+          <Dock>
+            <Conversation variant="dock" />
+          </Dock>
+        </Show>
+      </div>
+      <StatusLine />
+    </>
+  )
+}
+
+function UpdateCount() {
+  const list = useAction(ViewAction, null, { every: 10 * 60_000 })
+  const count = () => {
+    const data = list.data()
+    return data?.status === 'ok' ? data.rows.filter((row) => row.update).length : 0
+  }
+  return (
+    <Show when={count() > 0}>
+      <span class="font-mono text-[10.5px] text-warning">{count()}</span>
+    </Show>
+  )
+}
+
+export default defineWebExtension({
+  surfaces: [
+    {
+      id: SURFACE,
+      title: 'Market',
+      icon: PackageIcon,
+      description: 'Browse and install community extensions',
+      order: 60,
+      component: Marketplace,
+      badge: UpdateCount,
+    },
+  ],
+  commands: [{ id: 'marketplace.open', title: 'Open the extension marketplace', run: (context) => context.showSurface(SURFACE) }],
+})
