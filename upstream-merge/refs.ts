@@ -1,5 +1,5 @@
 /** Upstream merge in the browser: the state the chip shows and the button's action. Browser-safe. */
-import { actionRef } from '@/sdk/solid'
+import { actionRef } from '@/../../shared/extension-api.ts'
 import type { ConversationId } from '@earendil-works/pi-durable'
 
 /** One press of Merge now: merged with no agent (`merging` → `queued` → `landed` or `failed`), or handed to @ultimate. */
