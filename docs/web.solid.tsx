@@ -542,7 +542,7 @@ function Files(props: {
   const filtering = () => Boolean(needle()) || since() !== "all";
   const matches = (path: string) =>
     (since() === "all" ||
-      (props.dates[path]?.modified ?? 0) >= now() - SINCE_DAYS[since()] * DAY) &&
+      (props.dates[path]?.modified ?? 0) >= now() - SINCE_DAYS[since() as Since] * DAY) &&
     (!needle() ||
       path.toLowerCase().includes(needle()) ||
       (props.titles[path]?.toLowerCase().includes(needle()) ?? false));

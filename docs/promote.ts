@@ -261,7 +261,7 @@ export async function promote(
     writes.push({ rel, from: image.file });
   }
   const remote = await remoteBase(host.projectRoot);
-  const result = remote
+  const result: { commit: string; dry?: boolean; url?: string; branch?: string; command?: string[] } = remote
     ? await viaPullRequest(host.projectRoot, remote, writes, target, name, args.dry === true)
     : await direct(host.projectRoot, writes, target);
   if (!result.dry)

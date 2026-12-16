@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import { ChevronRightIcon } from "@lucide/solid";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { Button } from "@/components/ui/button.solid.tsx";
 import {
   Collapsible,
