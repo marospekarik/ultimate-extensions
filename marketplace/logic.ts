@@ -1,7 +1,7 @@
 /** Pure logic of the marketplace: ranges, levels, the lock file, update choice and archive checks. No app imports. */
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 export type CatalogueVersion = {
   version: string
@@ -234,3 +234,61 @@ export const trustedAuthors = (lock: Lock) =>
   new Set(Object.values(lock.extensions).map((entry) => entry.source.split('/')[0]!.toLowerCase()))
 
 export const lockPath = (userHome: string) => join(userHome, '.ultimate', 'extensions.lock.json')
+
+/** `blocked.json` sits beside `stats.json`. */
+export const blockedSource = (source: string) => statsSource(source).replace(/stats\.json$/, 'blocked.json')
+
+// ── The block list ──
+
+export type BlockEntry = {
+  type: 'id' | 'repo' | 'owner'
+  value: string
+  reason: string
+  note: string
+  issue?: string
+  blockedAt: string
+}
+export type Blocked = { reason: string; note: string; issue: string | null; blockedAt: string }
+
+/** The first block that matches an id, a repo (`owner/name`) or the repo's owner. Repo and owner ignore case. */
+export function blockOf(blocked: BlockEntry[], id: string, repo: string): Blocked | null {
+  const lower = repo.toLowerCase()
+  const owner = lower.split('/')[0]
+  for (const entry of blocked) {
+    const value = String(entry.value).toLowerCase()
+    const hit =
+      (entry.type === 'id' && entry.value === id) ||
+      (entry.type === 'repo' && value === lower) ||
+      (entry.type === 'owner' && value === owner)
+    if (hit) return { reason: entry.reason, note: entry.note, issue: entry.issue ?? null, blockedAt: entry.blockedAt }
+  }
+  return null
+}
+
+// ── The install count setting ──
+
+export const settingsPath = (userHome: string) => join(userHome, '.ultimate', 'settings.json')
+
+/** `marketplace.countInstalls` from a settings file: true, false, or null when missing. */
+export function readCountSetting(path: string): boolean | null {
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf8'))?.marketplace?.countInstalls
+    return typeof value === 'boolean' ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** Set `marketplace.countInstalls`; keep every other key. The write goes through a temp file and a rename. */
+export function writeCountSetting(path: string, count: boolean) {
+  let data: Record<string, unknown> = {}
+  if (existsSync(path)) {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
+  }
+  const market = data.marketplace && typeof data.marketplace === 'object' ? (data.marketplace as Record<string, unknown>) : {}
+  data.marketplace = { ...market, countInstalls: count }
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(data, null, 2)}\n`)
+  renameSync(`${path}.tmp`, path)
+}

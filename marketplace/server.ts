@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -10,6 +11,11 @@ import {
   checkSha,
   checkTarget,
   badgeOf,
+  blockOf,
+  blockedSource,
+  readCountSetting,
+  settingsPath,
+  writeCountSetting,
   chooseVersion,
   compatSource,
   levelOf,
@@ -22,8 +28,8 @@ import {
   trustedAuthors,
   validId,
 } from './logic.ts'
-import type { Catalogue, CatalogueEntry, CatalogueVersion, CompatReport, Lock } from './logic.ts'
-import type { InstallResult, Row, ViewOrSetup } from './refs.ts'
+import type { BlockEntry, Catalogue, CatalogueEntry, CatalogueVersion, CompatReport, Lock } from './logic.ts'
+import type { InstallResult, Row, UpdateResult, ViewOrSetup } from './refs.ts'
 
 /**
  * Browse the community catalogue and install, update, uninstall and pin extensions. Installing runs third-party code
@@ -72,9 +78,19 @@ type Cache = {
   source: string
   fetchedAt: string
   catalogue: Catalogue
-  stats: Record<string, number>
+  stats: Record<string, Stat>
   compat?: CompatReport | null
+  blocked?: BlockEntry[]
 }
+type Stat = { downloads: number; installs: number | null; installs30d: number | null }
+
+/** An older cache held a bare download count per id. */
+const statOf = (cache: Cache, id: string): Stat => {
+  const value = cache.stats[id] as Stat | number | undefined
+  if (typeof value === 'number') return { downloads: value, installs: null, installs30d: null }
+  return value ?? { downloads: 0, installs: null, installs30d: null }
+}
+const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
 
 async function load(ctx: Ctx, refresh: boolean): Promise<{ cache: Cache; stale: string | null }> {
   const source = await sourceOf(ctx)
@@ -87,13 +103,21 @@ async function load(ctx: Ctx, refresh: boolean): Promise<{ cache: Cache; stale: 
   try {
     const catalogue = JSON.parse(new TextDecoder().decode(await fetchBytes(source, isLocal(source)))) as Catalogue
     if (catalogue.schema !== 1 || !Array.isArray(catalogue.extensions)) throw new Error('Not a version 1 catalogue.')
-    let stats: Record<string, number> = {}
+    let stats: Record<string, Stat> = {}
     try {
       const data = JSON.parse(new TextDecoder().decode(await fetchBytes(statsSource(source), isLocal(source))))
-      for (const [id, value] of Object.entries<{ downloads?: number }>(data.extensions ?? {}))
-        stats[id] = Number(value?.downloads) || 0
+      for (const [id, value] of Object.entries<{ downloads?: number; installs?: number; installs30d?: number }>(data.extensions ?? {}))
+        stats[id] = { downloads: Number(value?.downloads) || 0, installs: count(value?.installs), installs30d: count(value?.installs30d) }
     } catch {
       stats = cached?.stats ?? {}
+    }
+    // The crawler leaves blocked releases out of the catalogue and lists them here; missing means none.
+    let blocked: BlockEntry[] = []
+    try {
+      const data = JSON.parse(new TextDecoder().decode(await fetchBytes(blockedSource(source), isLocal(source))))
+      if (Array.isArray(data?.blocked)) blocked = data.blocked
+    } catch {
+      blocked = cached?.blocked ?? []
     }
     // The nightly check writes compat.json; before its first night there is none.
     let compat: CompatReport | null = null
@@ -103,7 +127,7 @@ async function load(ctx: Ctx, refresh: boolean): Promise<{ cache: Cache; stale: 
     } catch {
       compat = cached?.compat ?? null
     }
-    const next: Cache = { source, fetchedAt: new Date().toISOString(), catalogue, stats, compat }
+    const next: Cache = { source, fetchedAt: new Date().toISOString(), catalogue, stats, compat, blocked }
     await mkdir(join(ctx.host.home, 'marketplace'), { recursive: true })
     await writeFile(cachePath(ctx), JSON.stringify(next))
     return { cache: next, stale: null }
@@ -155,13 +179,17 @@ async function view(ctx: Ctx, refresh: boolean): Promise<ViewOrSetup> {
   const lock = readLock(lockPath(ctx.host.userHome))
   const updates = new Set(selectUpdates(cache.catalogue, lock, level).map((u) => u.id))
   const report = cache.compat ?? null
+  const blocked = cache.blocked ?? []
   const rows: Row[] = cache.catalogue.extensions.map((entry) => {
     const own = lock.extensions[entry.id]
     const offer = chooseVersion(entry, level)
     const compat = report?.extensions[entry.id]
     return {
       entry,
-      downloads: cache.stats[entry.id] ?? 0,
+      downloads: statOf(cache, entry.id).downloads,
+      installs: statOf(cache, entry.id).installs,
+      installs30d: statOf(cache, entry.id).installs30d,
+      blocked: blockOf(blocked, entry.id, entry.repo) ?? (own ? blockOf(blocked, entry.id, own.source) : null),
       badge: badgeOf(report, entry.id, offer !== null, cache.catalogue.compat.pinned),
       compat: compat
         ? {
@@ -179,7 +207,44 @@ async function view(ctx: Ctx, refresh: boolean): Promise<ViewOrSetup> {
       update: updates.has(entry.id),
     }
   })
-  return { status: 'ok', source: cache.source, fetchedAt: cache.fetchedAt, stale, ultimate: version, level, rows }
+  // The crawler drops blocked extensions, so an installed one would vanish: keep a row for it.
+  const listed = new Set(rows.map((row) => row.entry.id))
+  for (const [id, own] of Object.entries(lock.extensions)) {
+    const hit = listed.has(id) ? null : blockOf(blocked, id, own.source)
+    if (!hit) continue
+    const stat = statOf(cache, id)
+    rows.push({
+      entry: {
+        id,
+        name: id,
+        description: hit.note,
+        category: 'blocked',
+        author: { login: own.source.split('/')[0]! },
+        repo: own.source,
+        latest: own.version,
+        versions: [],
+      },
+      downloads: stat.downloads,
+      installs: stat.installs,
+      installs30d: stat.installs30d,
+      blocked: hit,
+      badge: { label: 'Blocked', tone: 'danger', state: 'unchecked' },
+      compat: null,
+      offer: null,
+      installed: { version: own.version, pinned: own.pinned, installedAt: own.installedAt },
+      update: false,
+    })
+  }
+  return {
+    status: 'ok',
+    source: cache.source,
+    fetchedAt: cache.fetchedAt,
+    stale,
+    ultimate: version,
+    level,
+    rows,
+    countInstalls: readCountSetting(settingsPath(ctx.host.userHome)),
+  }
 }
 
 /** Download, verify and unpack one version into a fresh temp folder; returns the folder that holds `<id>/`. */
@@ -270,7 +335,58 @@ const find = async (ctx: Ctx, id: string) => {
   return { entry, version }
 }
 
-export const userActions = ['install', 'update', 'uninstall', 'pin']
+/** Refuse a blocked id. The repo comes from the catalogue entry or the lock, whichever the Market knows. */
+async function refuseBlocked(ctx: Ctx, id: string) {
+  const { cache } = await load(ctx, false)
+  const repo = cache.catalogue.extensions.find((e) => e.id === id)?.repo ?? readLock(lockPath(ctx.host.userHome)).extensions[id]?.source ?? ''
+  const hit = blockOf(cache.blocked ?? [], id, repo)
+  if (hit) throw new Error(`${id} is blocked: ${hit.reason}. It cannot be installed.`)
+}
+
+/** Save the user's answer when given. Returns false when the setting is still unset and nobody answered. */
+function settleConsent(ctx: Ctx, args: unknown): boolean {
+  const path = settingsPath(ctx.host.userHome)
+  const given = (args as { count?: unknown } | null)?.count
+  if (typeof given === 'boolean') writeCountSetting(path, given)
+  return typeof given === 'boolean' || readCountSetting(path) !== null
+}
+
+const PING_URL = 'https://ultimate-extensions-installs.maros-pekarik.workers.dev/ping'
+
+async function installId(ctx: Ctx): Promise<string> {
+  const path = join(ctx.host.userHome, '.ultimate', 'marketplace-install-id')
+  try {
+    const text = (await readFile(path, 'utf8')).trim()
+    if (/^[0-9a-f-]{36}$/.test(text)) return text
+  } catch {}
+  const id = randomUUID()
+  await mkdir(join(ctx.host.userHome, '.ultimate'), { recursive: true })
+  await writeFile(path, `${id}\n`)
+  return id
+}
+
+/** One ping after a good install or update, only when the user said yes. Never blocks or fails the install. */
+function ping(ctx: Ctx, id: string, version: string, event: 'install' | 'update') {
+  void (async () => {
+    try {
+      const path = settingsPath(ctx.host.userHome)
+      if (readCountSetting(path) !== true) return
+      let url = PING_URL
+      try {
+        const custom = JSON.parse(await readFile(path, 'utf8'))?.marketplace?.installsUrl
+        if (typeof custom === 'string' && custom.trim()) url = custom.trim()
+      } catch {}
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, version, install: await installId(ctx), event }),
+        signal: AbortSignal.timeout(5_000),
+      })
+    } catch {}
+  })()
+}
+
+export const userActions = ['install', 'update', 'uninstall', 'pin', 'setCount']
 export const pollActions = ['view']
 
 export const actions = {
@@ -281,24 +397,38 @@ export const actions = {
   install: (args: unknown, ctx: Ctx): Promise<InstallResult> =>
     serial(async () => {
       const id = idOf(args)
+      await refuseBlocked(ctx, id)
+      if (!settleConsent(ctx, args)) return { status: 'consent' }
       const { entry, version } = await find(ctx, id)
       const lock = readLock(lockPath(ctx.host.userHome))
       if (!(args as { trust?: boolean }).trust && !trustedAuthors(lock).has(entry.repo.split('/')[0]!.toLowerCase()))
         return { status: 'trust', author: entry.author.login }
       await put(ctx, entry, version, undefined, true)
+      ping(ctx, id, version.version, 'install')
       return { status: 'done', version: version.version }
     }),
 
-  update: (args: unknown, ctx: Ctx) =>
+  update: (args: unknown, ctx: Ctx): Promise<UpdateResult> =>
     serial(async () => {
       const id = idOf(args)
+      await refuseBlocked(ctx, id)
+      if (!settleConsent(ctx, args)) return { status: 'consent' }
       const lock = readLock(lockPath(ctx.host.userHome))
       const own = lock.extensions[id]
       if (!own) throw new Error(`${id} was not installed by the marketplace.`)
       const { entry, version } = await find(ctx, id)
       if (version.version === own.version) throw new Error(`${id} is up to date.`)
       await put(ctx, entry, version, own, false)
-      return { version: version.version }
+      ping(ctx, id, version.version, 'update')
+      return { status: 'done', version: version.version }
+    }),
+
+  setCount: (args: unknown, ctx: Ctx) =>
+    serial(async () => {
+      const count = (args as { count?: unknown } | null)?.count
+      if (typeof count !== 'boolean') throw new Error('Expected { count }.')
+      writeCountSetting(settingsPath(ctx.host.userHome), count)
+      return null
     }),
 
   uninstall: (args: unknown, ctx: Ctx) =>

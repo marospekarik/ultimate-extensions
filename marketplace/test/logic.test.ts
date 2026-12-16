@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   badgeOf,
+  blockOf,
+  blockedSource,
+  readCountSetting,
+  writeCountSetting,
   compatSource,
   checkArchiveEntries,
   checkManifest,
@@ -19,7 +23,7 @@ import {
   sha256Of,
   statsSource,
 } from '../logic.ts'
-import type { Catalogue, CatalogueEntry, Lock } from '../logic.ts'
+import type { BlockEntry, Catalogue, CatalogueEntry, Lock } from '../logic.ts'
 
 const compat = { levels: [{ level: 1, from: 'v2026.12.0' }, { level: 2, from: 'v2027.1.0' }], pinned: 'v2026.12.1' }
 const version = (v: string, sdk: string) => ({ version: v, tag: `x/v${v}`, sdk, url: 'https://example.com/x.tgz', sha256: 'a'.repeat(64) })
@@ -146,4 +150,35 @@ test('compat badges', () => {
   assert.deepEqual(badgeOf(report, 'd', true, 'v2026.12.1'), { label: 'Works with 2026.12', tone: 'success', state: 'unchecked' })
   assert.equal(badgeOf(null, 'd', false).label, 'Not compatible')
   assert.equal(compatSource('https://x.dev/catalogue/v1.json'), 'https://x.dev/compat.json')
+})
+
+test('blockOf matches id, repo in any case and owner', () => {
+  const list: BlockEntry[] = [
+    { type: 'id', value: 'evil-ext', reason: 'malware', note: 'n', issue: 'u', blockedAt: '2026-12-16' },
+    { type: 'repo', value: 'Bad/Repo', reason: 'policy', note: 'n', blockedAt: '2026-12-16' },
+    { type: 'owner', value: 'Villain', reason: 'request', note: 'n', blockedAt: '2026-12-16' },
+  ]
+  assert.deepEqual(blockOf(list, 'evil-ext', 'a/b'), { reason: 'malware', note: 'n', issue: 'u', blockedAt: '2026-12-16' })
+  assert.equal(blockOf(list, 'x-ext', 'bad/repo')?.reason, 'policy')
+  assert.equal(blockOf(list, 'x-ext', 'VILLAIN/anything')?.reason, 'request')
+  assert.equal(blockOf(list, 'x-ext', 'good/repo'), null)
+  assert.equal(blockOf(list, 'x-ext', 'villain-two/repo'), null)
+})
+
+test('blockedSource sits beside stats.json', () => {
+  assert.equal(blockedSource('https://x.dev/catalogue/v1.json'), 'https://x.dev/blocked.json')
+  assert.equal(blockedSource('/tmp/c/catalogue.json'), '/tmp/c/blocked.json')
+})
+
+test('the count setting write keeps other keys', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mk-'))
+  const path = join(dir, 'sub', 'settings.json')
+  assert.equal(readCountSetting(path), null)
+  writeCountSetting(path, true)
+  assert.equal(readCountSetting(path), true)
+  writeFileSync(path, JSON.stringify({ theme: 'dark', marketplace: { catalogue: 'c' } }))
+  assert.equal(readCountSetting(path), null)
+  writeCountSetting(path, false)
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { theme: 'dark', marketplace: { catalogue: 'c', countInstalls: false } })
+  assert.equal(readCountSetting(path), false)
 })
