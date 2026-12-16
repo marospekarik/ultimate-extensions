@@ -993,12 +993,16 @@ async function saveFile(file: File, share: boolean) {
     }
     return;
   }
-  const url = URL.createObjectURL(file);
+  const reader = new FileReader();
+  const url = await new Promise<string>((resolve, reject) => {
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
   link.click();
-  requestAnimationFrame(() => URL.revokeObjectURL(url));
 }
 
 async function renderPdf(path: string) {
