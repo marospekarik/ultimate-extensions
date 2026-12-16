@@ -28,13 +28,14 @@ import type { Row, View } from './refs.ts'
 const SURFACE = 'marketplace'
 type Tab = 'all' | 'installed' | 'updates'
 
-function Tag(props: { children: JSX.Element; tone?: 'warning' | 'success' }) {
+function Tag(props: { children: JSX.Element; tone?: 'warning' | 'success' | 'danger' }) {
   return (
     <span
       class={cn(
         'shrink-0 rounded-sm border px-1 font-mono text-[10.5px] leading-[1.5]',
         props.tone === 'warning' && 'border-warning/40 text-warning',
         props.tone === 'success' && 'border-success/40 text-success',
+        props.tone === 'danger' && 'border-destructive/40 text-destructive',
         !props.tone && 'border-border/70 text-muted-foreground',
       )}
     >
@@ -78,8 +79,8 @@ function Card(props: { row: Row; onOpen: () => void }) {
         <Show when={props.row.installed}>
           {(own) => <Tag tone="success">{own().pinned ? 'pinned' : 'installed'}</Tag>}
         </Show>
-        <Show when={!props.row.offer}>
-          <Tag>not compatible</Tag>
+        <Show when={props.row.badge.tone !== 'success'}>
+          <Tag tone={props.row.badge.tone}>{props.row.badge.label}</Tag>
         </Show>
         <span class="ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground">
           {props.row.installed?.version ?? entry().latest}
@@ -98,6 +99,54 @@ function Card(props: { row: Row; onOpen: () => void }) {
 }
 
 // ── The detail ──
+
+const compatText = {
+  works: 'The nightly check type-checks it against the latest Ultimate release and main.',
+  'broken-main': 'It works on the latest Ultimate release, but upstream main breaks it. The next release may break it.',
+  'broken-release': 'It does not type-check against the latest Ultimate release. It can fail to load.',
+} as const
+
+function CompatNote(props: { row: Row }) {
+  return (
+    <Show when={props.row.compat}>
+      {(compat) => (
+        <div
+          class={cn(
+            'mt-2 rounded-md border px-2.5 py-2 text-[12px]',
+            compat().state === 'works' && 'border-success/30',
+            compat().state === 'broken-main' && 'border-warning/40',
+            compat().state === 'broken-release' && 'border-destructive/40',
+          )}
+        >
+          <p class="flex flex-wrap items-center gap-2">
+            <Tag tone={props.row.badge.tone}>{props.row.badge.label}</Tag>
+            <Show when={compat().redSince}>
+              {(since) => <span class="font-mono text-[10.5px] text-muted-foreground">since {since().slice(0, 10)}</span>}
+            </Show>
+          </p>
+          <p class="mt-1 text-muted-foreground">{compatText[compat().state]}</p>
+          <Show when={compat().hidden}>
+            <p class="mt-1 text-muted-foreground">Hidden from browse: broken for 30 days. It is removed after 90 days.</p>
+          </Show>
+          <Show when={compat().state !== 'works'}>
+            <p class="mt-1 flex flex-wrap gap-x-3 font-mono text-[11px]">
+              <Show when={compat().issue}>
+                {(issue) => (
+                  <a class="underline-offset-2 hover:underline" href={issue()} rel="noreferrer" target="_blank">
+                    Author's issue
+                  </a>
+                )}
+              </Show>
+              <a class="underline-offset-2 hover:underline" href={compat().note} rel="noreferrer" target="_blank">
+                Migration note
+              </a>
+            </p>
+          </Show>
+        </div>
+      )}
+    </Show>
+  )
+}
 
 function TrustDialog(props: { author: string | null; busy: boolean; onCancel: () => void; onTrust: () => void }) {
   return (
@@ -194,6 +243,7 @@ function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (
               ? `works with your Ultimate ${props.ultimate} (API level ${props.level})`
               : `not compatible with your Ultimate ${props.ultimate} (API level ${props.level})`}
           </p>
+          <CompatNote row={props.row} />
         </div>
       </div>
 
@@ -347,6 +397,7 @@ function Marketplace() {
     return rows().filter(
       (row) =>
         (tab() === 'all' || (tab() === 'installed' ? row.installed : row.update)) &&
+        (!row.compat?.hidden || row.installed) &&
         (!category() || row.entry.category === category()) &&
         (!text || `${row.entry.name} ${row.entry.id} ${row.entry.description} ${row.entry.author.login}`.toLowerCase().includes(text)),
     )

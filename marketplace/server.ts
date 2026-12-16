@@ -9,7 +9,9 @@ import {
   checkManifest,
   checkSha,
   checkTarget,
+  badgeOf,
   chooseVersion,
+  compatSource,
   levelOf,
   lockPath,
   lockText,
@@ -20,7 +22,7 @@ import {
   trustedAuthors,
   validId,
 } from './logic.ts'
-import type { Catalogue, CatalogueEntry, CatalogueVersion, Lock } from './logic.ts'
+import type { Catalogue, CatalogueEntry, CatalogueVersion, CompatReport, Lock } from './logic.ts'
 import type { InstallResult, Row, ViewOrSetup } from './refs.ts'
 
 /**
@@ -66,7 +68,13 @@ async function fetchBytes(source: string, local: boolean, signal?: AbortSignal):
 
 const cachePath = (ctx: Ctx) => join(ctx.host.home, 'marketplace', 'cache.json')
 
-type Cache = { source: string; fetchedAt: string; catalogue: Catalogue; stats: Record<string, number> }
+type Cache = {
+  source: string
+  fetchedAt: string
+  catalogue: Catalogue
+  stats: Record<string, number>
+  compat?: CompatReport | null
+}
 
 async function load(ctx: Ctx, refresh: boolean): Promise<{ cache: Cache; stale: string | null }> {
   const source = await sourceOf(ctx)
@@ -87,7 +95,15 @@ async function load(ctx: Ctx, refresh: boolean): Promise<{ cache: Cache; stale: 
     } catch {
       stats = cached?.stats ?? {}
     }
-    const next: Cache = { source, fetchedAt: new Date().toISOString(), catalogue, stats }
+    // The nightly check writes compat.json; before its first night there is none.
+    let compat: CompatReport | null = null
+    try {
+      const data = JSON.parse(new TextDecoder().decode(await fetchBytes(compatSource(source), isLocal(source))))
+      if (data && typeof data.extensions === 'object' && typeof data.release?.tag === 'string') compat = data
+    } catch {
+      compat = cached?.compat ?? null
+    }
+    const next: Cache = { source, fetchedAt: new Date().toISOString(), catalogue, stats, compat }
     await mkdir(join(ctx.host.home, 'marketplace'), { recursive: true })
     await writeFile(cachePath(ctx), JSON.stringify(next))
     return { cache: next, stale: null }
@@ -138,12 +154,27 @@ async function view(ctx: Ctx, refresh: boolean): Promise<ViewOrSetup> {
   const level = levelOf(version, cache.catalogue.compat)
   const lock = readLock(lockPath(ctx.host.userHome))
   const updates = new Set(selectUpdates(cache.catalogue, lock, level).map((u) => u.id))
+  const report = cache.compat ?? null
   const rows: Row[] = cache.catalogue.extensions.map((entry) => {
     const own = lock.extensions[entry.id]
+    const offer = chooseVersion(entry, level)
+    const compat = report?.extensions[entry.id]
     return {
       entry,
       downloads: cache.stats[entry.id] ?? 0,
-      offer: chooseVersion(entry, level),
+      badge: badgeOf(report, entry.id, offer !== null, cache.catalogue.compat.pinned),
+      compat: compat
+        ? {
+            state: compat.state,
+            redSince: compat.redSince ?? null,
+            issue: compat.issue?.url ?? null,
+            hidden: compat.hidden === true,
+            note: `https://github.com/ultimate-extensions/marketplace/blob/main/docs/changes/${
+              compat.state === 'broken-main' ? report!.main.level : report!.release.level
+            }.md`,
+          }
+        : null,
+      offer,
       installed: own ? { version: own.version, pinned: own.pinned, installedAt: own.installedAt } : null,
       update: updates.has(entry.id),
     }
