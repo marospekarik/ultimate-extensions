@@ -18,7 +18,13 @@ import {
   REPORTS,
 } from "./limits.ts";
 import { DocCommentsEntry } from "./refs.ts";
-import type { Doc, DocComment, DocComments } from "./refs.ts";
+import type {
+  Dates,
+  Doc,
+  DocComment,
+  DocComments,
+  SearchHit,
+} from "./refs.ts";
 import {
   checkSave,
   deleteReport,
@@ -234,6 +240,126 @@ async function titles(host: Host): Promise<Record<string, string>> {
     if (title) result[path] = title;
   }
   return result;
+}
+
+async function repoDates(host: Pick<Host, "projectRoot">) {
+  const [log, status] = await Promise.all([
+    runGit(host.projectRoot, [
+      "-c",
+      "core.quotePath=false",
+      "log",
+      "--format=%x00%at",
+      "--name-only",
+      "-z",
+      "--",
+      "*.md",
+      "*.MD",
+      "*.pdf",
+      "*.PDF",
+    ]),
+    runGit(host.projectRoot, [
+      "-c",
+      "core.quotePath=false",
+      "status",
+      "--porcelain",
+      "-z",
+      "--",
+      "*.md",
+      "*.MD",
+      "*.pdf",
+      "*.PDF",
+    ]),
+  ]);
+  const dates: Record<string, Dates> = {};
+  let at = 0;
+  for (const part of log.stdout.split("\0")) {
+    const line = part.trim();
+    if (!line) continue;
+    if (/^\d+$/.test(line)) at = Number(line) * 1000;
+    else dates[line] = { modified: dates[line]?.modified ?? at, created: at };
+  }
+  const dirty = status.stdout
+    .split("\0")
+    .filter((entry) => /^.M|^M/.test(entry))
+    .map((entry) => entry.slice(3));
+  return { dates, dirty };
+}
+
+async function dates(host: Host): Promise<Record<string, Dates>> {
+  const root = await realpath(host.projectRoot);
+  const paths = await list(host);
+  const repo = paths.length
+    ? await repoDates(host)
+    : { dates: {}, dirty: [] as string[] };
+  const result: Record<string, Dates> = {};
+  for (const path of paths) {
+    const known = repo.dates[path];
+    if (known) result[path] = { ...known };
+  }
+  await Promise.all(
+    repo.dirty
+      .filter((path) => result[path])
+      .map(async (path) => {
+        const stat = await lstat(join(root, path)).catch(missing);
+        if (stat?.isFile()) result[path]!.modified = stat.mtimeMs;
+      }),
+  );
+  for (const report of (await reports(host)).reports)
+    for (const path of [report.path, ...(report.nested ?? [])]) {
+      const found = isNested(path)
+        ? await nestedReport(host, path)
+        : await reportFile(host, path);
+      if (found)
+        result[path] = {
+          modified: found.stat.mtimeMs,
+          created: found.stat.birthtimeMs,
+        };
+    }
+  return result;
+}
+
+const SEARCH_HITS = 50;
+
+async function search(host: Host, query: unknown) {
+  if (typeof query !== "string" || query.trim().length < 2) return [];
+  const needle = query.trim().toLowerCase();
+  const hits: SearchHit[] = [];
+  const root = await realpath(host.projectRoot);
+  const files = [
+    ...(await list(host)).map((path) => ({ path, file: join(root, path) })),
+    ...(await Promise.all(
+      (await reports(host)).reports
+        .flatMap((report) => [report.path, ...(report.nested ?? [])])
+        .map(async (path) => ({
+          path,
+          file: (
+            await (isNested(path)
+              ? nestedReport(host, path)
+              : reportFile(host, path))
+          )?.file,
+        })),
+    )),
+  ].filter((item) => item.file && !isPdf(item.path));
+  for (const { path, file } of files) {
+    if (hits.length >= SEARCH_HITS) break;
+    const stat = await lstat(file!).catch(missing);
+    if (!stat?.isFile() || stat.size > MAX_BYTES) continue;
+    const text = await readFile(file!, "utf8");
+    const index = text.toLowerCase().indexOf(needle);
+    if (index < 0) continue;
+    const start = text.lastIndexOf("\n", index) + 1;
+    const end = text.indexOf("\n", index);
+    const line = text
+      .slice(start, end < 0 ? undefined : end)
+      .replace(/^\s*(#+|[-*>]|\d+\.)\s+/, "")
+      .trim();
+    const from = Math.max(0, index - start - 40);
+    hits.push({
+      path,
+      line: (from > 0 ? "…" : "") + line.slice(from, from + 120),
+    });
+  }
+  return hits;
 }
 
 async function read(
@@ -483,6 +609,9 @@ export const userActions = [
 export const actions = {
   list: (_args: unknown, { host }: Ctx) => list(host),
   titles: (_args: unknown, { host }: Ctx) => titles(host),
+  dates: (_args: unknown, { host }: Ctx) => dates(host),
+  search: (args: unknown, { host }: Ctx) =>
+    search(host, (args as { query?: unknown } | null)?.query),
   reports: (_args: unknown, { host }: Ctx) => reports(host),
   read: (args: unknown, { host }: Ctx) => {
     const path = pathOf(args);

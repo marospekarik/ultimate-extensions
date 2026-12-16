@@ -1,6 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import { ChevronRightIcon } from "@lucide/solid";
-import { createEffect, createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import type { JSX } from "solid-js";
 import { Button } from "@/components/ui/button.solid.tsx";
 import {
   Collapsible,
@@ -25,17 +26,20 @@ import {
   formatAgo,
   useDialog,
   useExtensionUiState,
+  useAction,
   useNow,
   writingAs,
 } from "@/sdk/solid";
 import { DAY } from "./limits.ts";
-import type { Report } from "./refs.ts";
+import { SearchAction } from "./refs.ts";
+import type { Dates, Report, SearchHit } from "./refs.ts";
 import { ancestors, buildTree, docName, fileFallback } from "./tree.ts";
 import type { TreeNode } from "./tree.ts";
 
 export const jumpDialog = "docs.jump";
 
 const REPORTS_SHOWN = 5;
+export const RECENT_SHOWN = 8;
 const WARN_DAYS = 7;
 
 const rowText =
@@ -52,12 +56,112 @@ const countClass =
 export const reportFallback = (path: string) =>
   fileFallback(path).replace(/^\d{4}-\d{2}-\d{2}-/, "");
 
+const FOLDED_KEY = "docs.folded";
+const [folded, setFolded] = createSignal<string[]>(
+  JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]") as string[],
+);
+const setSectionOpen = (name: string, open: boolean) => {
+  const next = open
+    ? folded().filter((item) => item !== name)
+    : [...new Set([...folded(), name])];
+  localStorage.setItem(FOLDED_KEY, JSON.stringify(next));
+  setFolded(next);
+};
+
+export const SECTIONS = ["Pinned", "Recent", "Reports", "Repository"];
+export const allFolded = () => SECTIONS.every((name) => folded().includes(name));
+export const foldAll = (fold: boolean) => {
+  const next = fold ? SECTIONS : [];
+  localStorage.setItem(FOLDED_KEY, JSON.stringify(next));
+  setFolded(next);
+};
+
+/** A top-level group of the file list whose header folds it; folded groups are kept per device. Filtering opens every group. */
+function Section(props: {
+  name: string;
+  count?: number;
+  title?: string;
+  filtering: boolean;
+  children: JSX.Element;
+}) {
+  return (
+    <Collapsible
+      bind={[
+        () => props.filtering || !folded().includes(props.name),
+        (open) => setSectionOpen(props.name, open),
+      ]}
+      render={(section) => <section {...section} title={props.title} />}
+    >
+      <CollapsibleTrigger
+        aria-label={`${props.name} section`}
+        class={cn(
+          groupHeading,
+          "group/section hover:text-foreground w-full items-center pointer-coarse:py-3",
+        )}
+      >
+        <span class="flex items-center gap-1">
+          <ChevronRightIcon
+            aria-hidden="true"
+            class="size-3 shrink-0 transition-transform group-aria-expanded/section:rotate-90"
+          />
+          {props.name}
+        </span>
+        <Show when={props.count}>
+          <span class={countClass}>{props.count}</span>
+        </Show>
+      </CollapsibleTrigger>
+      <CollapsibleContent>{props.children}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/** The docs changed last, newest first: repo docs and reports alike. */
+export function Recent(props: {
+  name: string;
+  paths: string[];
+  dates: Record<string, Dates>;
+  titles: Record<string, string>;
+  filtering: boolean;
+  selected: string | null;
+  onSelect: (path: string) => void;
+}) {
+  const now = useNow(60_000);
+  const label = (path: string) =>
+    props.titles[path] ??
+    (path.startsWith(".reports/") ? reportFallback(path) : docName(path));
+  const clash = (path: string) =>
+    props.paths.filter((item) => label(item) === label(path)).length > 1;
+  return (
+    <Show when={props.paths.length > 0}>
+      <Section filtering={props.filtering} name={props.name}>
+        <For each={props.paths} keyed={(path) => path}>
+          {(path) => (
+            <FileButton
+              detail={clash(path()) ? path() : undefined}
+              label={label(path())}
+              note={
+                props.dates[path()]
+                  ? formatAgo(props.dates[path()]!.modified, now())
+                  : undefined
+              }
+              onSelect={props.onSelect}
+              path={path()}
+              selected={path() === props.selected}
+            />
+          )}
+        </For>
+      </Section>
+    </Show>
+  );
+}
+
 export function FileButton(props: {
   path: string;
   label: string;
   detail?: string;
   note?: string;
   warn?: boolean;
+  tooltip?: string;
   depth?: number;
   selected: boolean;
   onSelect: (path: string) => void;
@@ -83,7 +187,7 @@ export function FileButton(props: {
       ref={button}
       size={null}
       style={indent(props.depth ?? 0)}
-      title={props.path}
+      title={props.tooltip ?? props.path}
       variant={null}
     >
       <span class="w-3 shrink-0" />
@@ -109,7 +213,45 @@ export function FileButton(props: {
   );
 }
 
+const dayHeading =
+  "text-muted-foreground/60 px-3 pt-2 pb-0.5 font-mono text-[10px] tracking-wider uppercase";
+
+const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+
+/** Today, Yesterday, the weekday within a week, else the date. */
+export const dayOf = (at: number, now: number) => {
+  const days = Math.round((startOfDay(now) - startOfDay(at)) / DAY);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  const date = new Date(at);
+  return days < 7
+    ? date.toLocaleDateString(undefined, { weekday: "long" })
+    : date.toLocaleDateString(undefined, {
+        day: "numeric",
+        month: "short",
+        ...(date.getFullYear() !== new Date(now).getFullYear() && {
+          year: "numeric",
+        }),
+      });
+};
+
+export const formatDate = (at: number) =>
+  new Date(at).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+
+/** "3 h ago" within a day, else the date: a creation reads better as a day. */
+export const formatCreated = (at: number, now: number) =>
+  now - at < DAY ? formatAgo(at, now, { ago: true }) : dayOf(at, now).replace(/^(Today|Yesterday)$/, (day) => day.toLowerCase());
+
+export const tooltipOf = (path: string, dates?: Dates) =>
+  dates
+    ? `${path}\ncreated ${formatDate(dates.created)}\nchanged ${formatDate(dates.modified)}`
+    : path;
+
 export function Reports(props: {
+  dates: Record<string, Dates>;
   folder?: string;
   reports: Report[];
   titles: Record<string, string>;
@@ -152,6 +294,7 @@ export function Reports(props: {
             ? `${left()}d left`
             : formatAgo(report().modified, now())
         }
+        tooltip={tooltipOf(report().path, props.dates[report().path])}
         onSelect={props.onSelect}
         path={report().path}
         selected={report().path === props.selected}
@@ -166,16 +309,25 @@ export function Reports(props: {
         (!props.filtering && props.folder !== undefined)
       }
     >
-      <section title={props.folder}>
-        <h3 class={groupHeading}>
-          Reports
-          <Show when={props.reports.length > 0}>
-            <span class={countClass}>{props.reports.length}</span>
-          </Show>
-        </h3>
+      <Section
+        count={props.reports.length}
+        filtering={props.filtering}
+        name="Reports"
+        title={props.folder}
+      >
         <For each={shown()} keyed={(report) => report.path}>
-          {(report) => (
+          {(report, index) => (
             <>
+              <Show
+                when={
+                  dayOf(report().modified, now()) !==
+                  (index() > 0
+                    ? dayOf(shown()[index() - 1]!.modified, now())
+                    : undefined)
+                }
+              >
+                <h4 class={dayHeading}>{dayOf(report().modified, now())}</h4>
+              </Show>
               {row(report)}
               <For each={report().nested} keyed={(path) => path}>
                 {(path) => (
@@ -197,7 +349,7 @@ export function Reports(props: {
           </p>
         </Show>
         <Show when={expanded() && kept().length > 0}>
-          <h4 class="text-muted-foreground/60 px-3 pt-2 pb-0.5 font-mono text-[10px] tracking-wider uppercase">
+          <h4 class={dayHeading}>
             Kept
           </h4>
           <For each={kept()} keyed={(report) => report.path}>
@@ -232,7 +384,7 @@ export function Reports(props: {
                   .join(" · ")}
           </Button>
         </Show>
-      </section>
+      </Section>
     </Show>
   );
 }
@@ -382,11 +534,11 @@ export function DocTree(props: {
   );
   return (
     <Show when={props.paths.length > 0}>
-      <section>
-        <h3 class={groupHeading}>
-          Repository
-          <span class={countClass}>{props.total}</span>
-        </h3>
+      <Section
+        count={props.total}
+        filtering={props.filtering}
+        name="Repository"
+      >
         <Nodes
           depth={0}
           forceOpen={props.filtering}
@@ -404,7 +556,7 @@ export function DocTree(props: {
           }}
           titles={props.titles}
         />
-      </section>
+      </Section>
     </Show>
   );
 }
@@ -416,6 +568,11 @@ export function JumpDialog(props: {
   onSelect: (path: string) => void;
 }) {
   const [open, setOpen] = useDialog(jumpDialog);
+  const [query, setQuery] = createSignal("");
+  const found = useAction(SearchAction, () => ({ query: query() }));
+  const hits = createMemo<SearchHit[]>(() =>
+    query().trim().length < 2 ? [] : (found.data() ?? []),
+  );
   const items = createMemo(() => [
     ...props.reports.map((report) => ({
       path: report.path,
@@ -446,10 +603,12 @@ export function JumpDialog(props: {
           Type part of a doc's title or path, then pick it to open it.
         </DialogDescription>
         <Command
-          onAction={(path) => {
+          onAction={(value) => {
             setOpen(false);
-            props.onSelect(path);
+            props.onSelect(value.replace(/^text:/, ""));
           }}
+          onQueryChange={setQuery}
+          query={query()}
         >
           <CommandInput
             aria-label="Find a doc"
@@ -473,6 +632,28 @@ export function JumpDialog(props: {
                   </span>
                   <span class="text-muted-foreground w-full truncate font-mono text-[10.5px]">
                     {item().where}
+                  </span>
+                </CommandItem>
+              )}
+            </For>
+            <Show when={hits().length > 0}>
+              <p class="text-muted-foreground/70 px-3 pt-2 pb-1 font-mono text-[10px] tracking-wider uppercase">
+                In the text
+              </p>
+            </Show>
+            <For each={hits()} keyed={(hit) => hit.path}>
+              {(hit) => (
+                <CommandItem
+                  class="flex-col items-start gap-0 py-1.5"
+                  keywords={[query()]}
+                  label={props.titles[hit().path] ?? docName(hit().path)}
+                  value={`text:${hit().path}`}
+                >
+                  <span class="w-full truncate text-[13px]">
+                    {props.titles[hit().path] ?? docName(hit().path)}
+                  </span>
+                  <span class="text-muted-foreground w-full truncate text-[11.5px]">
+                    {hit().line}
                   </span>
                 </CommandItem>
               )}
