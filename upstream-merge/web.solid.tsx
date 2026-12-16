@@ -15,7 +15,7 @@ const [error, setError] = createSignal<string>()
 const runLine: Record<Run['state'], string> = {
   merging: 'merging in a worktree',
   queued: 'queued for the lander, no agent',
-  landed: 'landed, no agent',
+  landed: 'landed',
   failed: 'a check failed: the branch fixes it',
   handed: 'handed to @ultimate',
 }
@@ -74,6 +74,7 @@ function Panel(props: { state: MergeState; refetch: () => unknown }) {
       <Show when={run()}>
         <div class="border-b border-border/70 px-3 py-2 text-muted-foreground" data-upstream-merge-run={run()!.state}>
           Last: {run()!.range} · {runLine[run()!.state]}
+          {run()!.state === 'landed' ? (run()!.fixed ? ' after its branch fixed a check' : ', no agent') : ''}
           <Show when={run()!.conversation}>
             {' · '}
             <button class="text-brand hover:underline" onClick={() => switchConversation(run()!.conversation)} type="button">
@@ -138,14 +139,14 @@ function Chip() {
 }
 
 function Note(props: SolidEntryProps) {
-  const data = () => props.entry.data as { sha?: string; range?: string; branch?: number; commits?: number } | undefined
+  const data = () => props.entry.data as { sha?: string; range?: string; branch?: number; commits?: number; fixed?: boolean } | undefined
   const landed = () => props.entry.kind === NOTE_KIND
   return (
     <div class="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground" data-upstream-merge-entry={landed() ? 'landed' : 'started'}>
       <GitMerge class="size-3 shrink-0 text-brand" />
       <span class="min-w-0 truncate">
         {landed()
-          ? `upstream merge landed, no agent · ${data()?.range} → ${data()?.sha?.slice(0, 9)} · #${data()?.branch}`
+          ? `upstream merge landed${data()?.fixed ? ' after its branch fixed a check' : ', no agent'} · ${data()?.range} → ${data()?.sha?.slice(0, 9)} · #${data()?.branch}`
           : `upstream merge with no agent · ${data()?.range} · ${data()?.commits} commits · submitted to the lander`}
       </span>
     </div>

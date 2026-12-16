@@ -182,14 +182,16 @@ export default function upstreamMerge(host: ExtensionHost) {
     async (tx, { data }) => {
       const doc = await ours(tx, data.conversationId)
       if (!doc?.run) return
-      Object.assign(doc.run, { state: 'landed', sha: data.sha })
+      const fixedByItsModel = doc.run.state === 'failed'
+      Object.assign(doc.run, { state: 'landed', sha: data.sha, ...(fixedByItsModel ? { fixed: true } : {}) })
+      delete doc.run.reason
       const ultimate = (await tx.doc(Standing, ROOT_CONVERSATION_ID)).ultimate
       if (ultimate === undefined) return
-      const content = `Upstream merge landed with no agent: ${doc.run.range} (${doc.run.commits} upstream ${doc.run.commits === 1 ? 'commit' : 'commits'}) as ${data.sha.slice(0, 9)} on ${data.target}${data.pushed ? `, pushed to ${data.pushed}` : ''}. Merge branch #${data.conversationId} is concluded.`
+      const content = `Upstream merge landed ${fixedByItsModel ? `after branch #${data.conversationId} fixed a failed check` : 'with no agent'}: ${doc.run.range} (${doc.run.commits} upstream ${doc.run.commits === 1 ? 'commit' : 'commits'}) as ${data.sha.slice(0, 9)} on ${data.target}${data.pushed ? `, pushed to ${data.pushed}` : ''}. Merge branch #${data.conversationId} is concluded.`
       await host.need(ConversationsApi).submitAfter(tx, ultimate, {
         type: 'write',
         requestId: `upstream-merge:${data.submission}`,
-        entry: { kind: NOTE_KIND, data: { sha: data.sha, range: doc.run.range, branch: data.conversationId }, model: [{ role: 'user', content, timestamp: Date.now() }] },
+        entry: { kind: NOTE_KIND, data: { sha: data.sha, range: doc.run.range, branch: data.conversationId, fixed: fixedByItsModel }, model: [{ role: 'user', content, timestamp: Date.now() }] },
       })
     },
     { from: 'now' },

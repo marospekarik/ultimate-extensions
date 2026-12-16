@@ -16,6 +16,8 @@ export type Run = {
   /** The landed sha, or the lander's reason for a failure. */
   sha?: string
   reason?: string
+  /** Landed after the branch's model fixed a failed check. */
+  fixed?: true
 }
 
 export type MergeState = {
