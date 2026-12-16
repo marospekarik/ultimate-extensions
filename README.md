@@ -74,7 +74,7 @@ No restart: Ultimate reloads an extension when its files change.
 
 ## Project sync
 
-The `docs` and `pull-requests` copies in forma.cam, latent-works and lora-pilot follow this repo: install `hooks/sync-project-extensions` as `post-commit` and `post-merge` (see its first lines), and each change to those two folders asks the projects to update their copy.
+The `docs` and `pull-requests` copies in forma.cam, latent-works and lora-pilot follow this repo: install `sync-project-extensions.hook` as `post-commit` and `post-merge` (see its first lines), and each change to those two folders asks the projects to update their copy.
 
 ## Licence
 
