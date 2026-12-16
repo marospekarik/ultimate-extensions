@@ -1,6 +1,6 @@
 Lets Ultimate's agents delegate a task to Antigravity through `agy acp` and get the result as an input.
 
-Install the Antigravity CLI and run `agy` once interactively to log in. Enable `acp` and `antigravity` in the Extensions tab. An agent gets the deferred `antigravity` tool when its definition names it: `addTools: [antigravity]` in an overlay or `antigravity` in its `tools` list.
+Install the Antigravity CLI and run `agy` once interactively to log in. This extension needs the `acp` extension (it uses its service). Enable `acp` and `antigravity` in the Extensions tab. An agent gets the deferred `antigravity` tool when its definition names it: `addTools: [antigravity]` in an overlay or `antigravity` in its `tools` list.
 
 ## The `antigravity` tool
 
