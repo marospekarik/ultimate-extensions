@@ -150,8 +150,9 @@ export const SitePreviewAction = actionRef<{ number: number }, SitePreview>(
   'pull-requests',
   'sitePreview',
 )
-/** `{ number }` → fetches its head and base into the project's repo; the Review spec `<base>...<head>` of its diff. */
-export const FetchAction = actionRef<{ number: number }, { spec: string; head: string }>(
+export type PrFile = { path: string; additions: number; deletions: number; patch?: string }
+/** `{ number }` → fetches its head and base into the project's repo; its head and its diff `<base>...<head>` per file. A file without `patch` is too large or has no lines. */
+export const FetchAction = actionRef<{ number: number }, { head: string; files: PrFile[] }>(
   'pull-requests',
   'fetch',
 )

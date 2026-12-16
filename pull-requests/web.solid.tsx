@@ -3,6 +3,7 @@ import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
   CheckIcon,
+  ChevronRightIcon,
   CircleDotIcon,
   EyeIcon,
   FileDiffIcon,
@@ -41,7 +42,6 @@ import {
   useAction,
   useExtensionUiState,
   useNow,
-  useUiState,
   useViewport,
   writingAs,
 } from "@/sdk/solid";
@@ -67,15 +67,17 @@ import type {
   Checks,
   InstancePreview,
   PrDetail,
+  PrFile,
   PrSummary,
   SitePreview,
   TimelineItem,
 } from "./refs.ts";
+import { Diff, parsePatch } from "@/../../extensions/coding-tools/ui.solid.tsx";
 import { Link, SURFACE } from "./link.solid.tsx";
 import { Marks } from "./marks.solid.tsx";
 
 const useSelected = () => useExtensionUiState<number | null>("selected", null);
-/** The head each PR had when its diff was last opened in Review, by `<repo>#<number>`: what Merge pins. */
+/** The head each PR had when its diff was last opened, by `<repo>#<number>`: what Merge pins. */
 const useReviewed = () =>
   useExtensionUiState<Record<string, string>>("reviewed", {});
 
@@ -357,7 +359,7 @@ function MergeDialog(props: {
             {head().slice(0, 7)}{" "}
             <span class="text-muted-foreground">
               {props.pinned
-                ? "(the head you opened in Review)"
+                ? "(the head you opened)"
                 : "(the head shown; diff not opened)"}
             </span>
           </dd>
@@ -1037,6 +1039,66 @@ function Detail(props: {
   );
 }
 
+function PrFiles(props: { files: PrFile[] }) {
+  const [open, setOpen] = createSignal<Set<string>>(new Set());
+  const toggle = (path: string) =>
+    setOpen((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
+  return (
+    <ul class="-mx-3 mt-3 border-y border-border/60 sm:mx-0 sm:rounded-md sm:border">
+      <For each={props.files}>
+        {(file) => {
+          const rows = createMemo(() =>
+            open().has(file().path) && file().patch
+              ? parsePatch(file().patch!)
+              : [],
+          );
+          return (
+            <li data-diff-file={file().path}>
+              <button
+                aria-label={`Diff of ${file().path}`}
+                class="flex w-full min-w-0 items-center gap-1.5 px-3 py-1 text-left font-mono text-[11.5px] hover:bg-accent/40"
+                onClick={() => toggle(file().path)}
+                type="button"
+              >
+                <ChevronRightIcon
+                  class={cn(
+                    "size-3 shrink-0 text-muted-foreground transition-transform",
+                    open().has(file().path) && "rotate-90",
+                  )}
+                />
+                <span class="min-w-0 flex-1 truncate" title={file().path}>
+                  {file().path}
+                </span>
+                <span class="shrink-0 text-diff-add">+{file().additions}</span>
+                <span class="shrink-0 text-diff-del">−{file().deletions}</span>
+              </button>
+              <Show when={open().has(file().path)}>
+                <Show
+                  when={rows().length}
+                  fallback={
+                    <p class="px-3 pb-1.5 pl-[30px] font-mono text-[11px] text-muted-foreground/70">
+                      {file().patch ? "no line changes" : "not shown: too large"}
+                    </p>
+                  }
+                >
+                  <Diff
+                    class="mb-1 border-y border-border/60 text-[0.6875rem]"
+                    rows={rows()}
+                  />
+                </Show>
+              </Show>
+            </li>
+          );
+        }}
+      </For>
+    </ul>
+  );
+}
+
 function DetailBody(props: {
   pr: PrDetail;
   repo: string;
@@ -1049,10 +1111,7 @@ function DetailBody(props: {
   onSent: () => void;
 }) {
   const [reviewed, setReviewed] = useReviewed();
-  const [, setReviewSpec] = useUiState<string>(
-    "ext.review.spec",
-    "uncommitted",
-  );
+  const [files, setFiles] = createSignal<PrFile[] | null>(null);
   const [opening, setOpening] = createSignal(false);
   const [openError, setOpenError] = createSignal<string | null>(null);
   const [dialog, setDialog] = createSignal<"merge" | "close" | null>(null);
@@ -1064,14 +1123,13 @@ function DetailBody(props: {
     setOpening(true);
     setOpenError(null);
     try {
-      const { spec, head } = await api.action(FetchAction, {
+      const { files, head } = await api.action(FetchAction, {
         number: props.pr.number,
       });
       writingAs(source, () => {
         setReviewed((previous) => ({ ...previous, [key()]: head }));
-        setReviewSpec(spec);
-        showSurface("review");
       });
+      setFiles(files);
     } catch (caught) {
       setOpenError(errorMessage(caught));
     } finally {
@@ -1188,6 +1246,7 @@ function DetailBody(props: {
       <Show when={openError()}>
         <p class="mt-2 text-[12.5px] text-error">{openError()}</p>
       </Show>
+      <Show when={files()}>{(list) => <PrFiles files={list()} />}</Show>
       <div class="mt-3 space-y-1 text-[12.5px]">
         <Show when={props.preview}>
           <p class="text-muted-foreground">

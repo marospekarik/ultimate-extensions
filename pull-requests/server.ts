@@ -629,7 +629,24 @@ export const actions = {
       run(ctx, 'git', ['rev-parse', '--verify', `refs/remotes/origin/${pr.base}^{commit}`]),
       run(ctx, 'git', ['rev-parse', '--verify', `refs/remotes/origin/pr/${n}^{commit}`]),
     ])
-    return { spec: `${base}...${head}`, head }
+    const raw = await ctx.exec('git', ['diff', '--no-color', '--no-ext-diff', '-M', '--src-prefix=a/', '--dst-prefix=b/', `${base}...${head}`, '--'], {
+      cwd: ctx.host.projectRoot,
+      timeout: 30_000,
+      maxBuffer: 64 * 1024 * 1024,
+    })
+    const files: PrFile[] = []
+    let total = 0
+    for (const section of raw.stdout.split(/^(?=diff --git )/m)) {
+      const path = /^diff --git a\/.* b\/(.*)$/m.exec(section)?.[1]
+      if (!path) continue
+      const lines = section.split('\n')
+      const additions = lines.filter((l) => l.startsWith('+') && !l.startsWith('+++')).length
+      const deletions = lines.filter((l) => l.startsWith('-') && !l.startsWith('---')).length
+      total += section.length
+      const shown = section.length <= 400 * 1024 && total <= 8 * 1024 * 1024
+      files.push({ path, additions, deletions, ...(shown && { patch: section }) })
+    }
+    return { head, files }
   },
 
   async localRuns(_args: unknown, ctx: Ctx): Promise<LocalRuns> {

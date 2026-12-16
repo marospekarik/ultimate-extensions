@@ -7,11 +7,9 @@ user: title, author, branch, CI rollup and whether Merge is allowed. It refreshe
 Opening one shows what blocks a merge, its CI checks linked to their runs, the description, and the comments, reviews
 and inline comments in time order.
 
-- **Review diff** fetches the PR's head into `refs/remotes/origin/pr/<n>` and its base branch, then opens the Review
-  surface at `<base>...<head>`, which is GitHub's diff. Inline comments there go to an agent as Review sends them:
-  by default to the conversation in the head commit's `Ultimate-Conversation` trailer (the branch that made it; else
-  @ultimate, and the **to** picker can change it), and it fixes
-  the code and submits again, which updates the PR. The head opened this way is the head you reviewed.
+- **Review diff** fetches the PR's head into `refs/remotes/origin/pr/<n>` and its base branch, then lists the files of
+  `<base>...<head>` (GitHub's diff) under the buttons, each folded with `+N −M`; a click shows its unified diff. A file
+  over 400 KB, or past 8 MB in all, is listed without lines. The head opened this way is the head you reviewed.
 - **Preview site** opens the PR's deployed site preview, when the user setting names where it lives:
   `{ "pullRequests": { "sitePreviews": { "owner/repo": "https://pr-{n}.example.com" } } }` in
   `~/.ultimate/settings.json`. A line under the buttons says whether it is current: built for the head (the head's
@@ -44,7 +42,7 @@ and inline comments in time order.
   runs the commit's `.ultimate/` code as you. The list marks PRs with a running preview `preview`.
 - **Comment** posts a PR comment on GitHub.
 - **Approve** and **Request changes** show only on other people's PRs: GitHub refuses both on your own.
-- **Merge** makes a merge commit. The confirm dialog names the commit it pins: the head you last opened in Review, or
+- **Merge** makes a merge commit. The confirm dialog names the commit it pins: the head you last opened, or
   the head on screen if you never did. The server reads the PR again and refuses unless it is open, not a draft,
   mergeable, every check passed (SUCCESS, NEUTRAL or SKIPPED; no checks at all is refused), and its head is still that
   commit; `gh pr merge --merge --match-head-commit` then makes GitHub refuse too if the head moved in between. There
