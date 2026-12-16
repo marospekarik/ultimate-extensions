@@ -15,6 +15,7 @@ import type {
   LocalRun,
   LocalRuns,
   PrDetail,
+  PrFile,
   PrCard,
   PrList,
   PrSummary,
@@ -41,7 +42,7 @@ type Ctx = {
   exec(
     command: string,
     args: string[],
-    options?: { cwd?: string; timeout?: number },
+    options?: { cwd?: string; timeout?: number; maxBuffer?: number },
   ): Promise<{ stdout: string; stderr: string }>
 }
 

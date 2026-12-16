@@ -1553,6 +1553,9 @@ function OpenCount() {
   );
 }
 
+// `wide` exists only in Maros's fork; upstream ignores it, so the extra key is typed apart.
+const openCount: { component: typeof OpenCount; wide?: boolean } = { component: OpenCount, wide: true };
+
 export default defineWebExtension({
   surfaces: [
     {
@@ -1571,6 +1574,6 @@ export default defineWebExtension({
       run: (context) => context.showSurface(SURFACE),
     },
   ],
-  slots: { "statusline.right": [{ component: OpenCount, wide: true }] },
+  slots: { "statusline.right": [openCount] },
   link: Link,
 });
