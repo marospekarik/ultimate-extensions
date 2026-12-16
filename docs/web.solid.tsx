@@ -91,7 +91,15 @@ import {
 import type { SolidEntryProps } from "@/sdk/solid";
 import { Editor } from "./editor.solid.tsx";
 import { RewriteSettingsDialog } from "./rewrite.solid.tsx";
-import { DocTree, JumpDialog, jumpDialog, Reports } from "./files.solid.tsx";
+import {
+  DocTree,
+  JumpDialog,
+  jumpDialog,
+  Recent,
+  remember,
+  Reports,
+} from "./files.solid.tsx";
+import type { Opened } from "./files.solid.tsx";
 import { Link } from "./link.solid.tsx";
 import {
   depth,
@@ -507,6 +515,7 @@ function Files(props: {
   paths: string[];
   folder?: string;
   reports: Report[];
+  opened: Opened[];
   titles: Record<string, string>;
   selected: string | null;
   onSelect: (path: string) => void;
@@ -530,6 +539,16 @@ function Files(props: {
     }),
   );
   const shownPaths = createMemo(() => props.paths.filter(matches));
+  const exists = createMemo(
+    () =>
+      new Set([
+        ...props.paths,
+        ...props.reports.flatMap((report) => [
+          report.path,
+          ...(report.nested ?? []),
+        ]),
+      ]),
+  );
   return (
     <nav class={cn("bg-sidebar flex min-h-0 flex-col", props.class)}>
       <div class="m-2 flex items-center gap-1">
@@ -563,6 +582,15 @@ function Files(props: {
         </ul>
       </Show>
       <div class="min-h-0 flex-1 overflow-y-auto pb-2">
+        <Recent
+          exists={(path) => exists().has(path)}
+          filtering={Boolean(needle())}
+          matches={matches}
+          onSelect={props.onSelect}
+          opened={props.opened}
+          selected={props.selected}
+          titles={props.titles}
+        />
         <Reports
           filtering={Boolean(needle())}
           folder={props.folder}
@@ -1834,6 +1862,21 @@ function Docs() {
     }),
   });
   const titleMap = createMemo(() => titles.data() ?? {});
+  const [recent, setRecent] = useExtensionUiState<Opened[]>("recent", []);
+  createEffect(
+    () => {
+      const current = data();
+      return current?.status === "ok" || current?.status === "pdf"
+        ? current.path
+        : undefined;
+    },
+    (shown) => {
+      if (shown)
+        writingAs("app", () =>
+          setRecent((previous) => remember(previous, shown, Date.now())),
+        );
+    },
+  );
   const ok = createMemo(() => {
     const current = data();
     return current?.status === "ok" ? current : undefined;
@@ -2157,6 +2200,7 @@ function Docs() {
           setSelected(next);
           setFilesOpen(false);
         }}
+        opened={recent()}
         paths={paths()}
         reports={reportList()}
         selected={path()}

@@ -1,6 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import { ChevronRightIcon } from "@lucide/solid";
-import { createEffect, createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import type { JSX } from "solid-js";
 import { Button } from "@/components/ui/button.solid.tsx";
 import {
   Collapsible,
@@ -36,6 +37,8 @@ import type { TreeNode } from "./tree.ts";
 export const jumpDialog = "docs.jump";
 
 const REPORTS_SHOWN = 5;
+const RECENT_SHOWN = 8;
+const RECENT_KEPT = 30;
 const WARN_DAYS = 7;
 
 const rowText =
@@ -51,6 +54,103 @@ const countClass =
 
 export const reportFallback = (path: string) =>
   fileFallback(path).replace(/^\d{4}-\d{2}-\d{2}-/, "");
+
+const FOLDED_KEY = "docs.folded";
+const [folded, setFolded] = createSignal<string[]>(
+  JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]") as string[],
+);
+const setSectionOpen = (name: string, open: boolean) => {
+  const next = open
+    ? folded().filter((item) => item !== name)
+    : [...new Set([...folded(), name])];
+  localStorage.setItem(FOLDED_KEY, JSON.stringify(next));
+  setFolded(next);
+};
+
+/** A top-level group of the file list whose header folds it; folded groups are kept per device. Filtering opens every group. */
+function Section(props: {
+  name: string;
+  count?: number;
+  title?: string;
+  filtering: boolean;
+  children: JSX.Element;
+}) {
+  return (
+    <Collapsible
+      bind={[
+        () => props.filtering || !folded().includes(props.name),
+        (open) => setSectionOpen(props.name, open),
+      ]}
+      render={(section) => <section {...section} title={props.title} />}
+    >
+      <CollapsibleTrigger
+        aria-label={`${props.name} section`}
+        class={cn(
+          groupHeading,
+          "group/section hover:text-foreground w-full items-center pointer-coarse:py-3",
+        )}
+      >
+        <span class="flex items-center gap-1">
+          <ChevronRightIcon
+            aria-hidden="true"
+            class="size-3 shrink-0 transition-transform group-aria-expanded/section:rotate-90"
+          />
+          {props.name}
+        </span>
+        <Show when={props.count}>
+          <span class={countClass}>{props.count}</span>
+        </Show>
+      </CollapsibleTrigger>
+      <CollapsibleContent>{props.children}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+export type Opened = { path: string; at: number };
+
+/** Records `path` as just opened, keeping the newest `RECENT_KEPT`. */
+export const remember = (list: Opened[], path: string, at: number) =>
+  [{ path, at }, ...list.filter((item) => item.path !== path)].slice(
+    0,
+    RECENT_KEPT,
+  );
+
+export function Recent(props: {
+  opened: Opened[];
+  exists: (path: string) => boolean;
+  matches: (path: string) => boolean;
+  titles: Record<string, string>;
+  filtering: boolean;
+  selected: string | null;
+  onSelect: (path: string) => void;
+}) {
+  const now = useNow(60_000);
+  const shown = createMemo(() =>
+    props.opened
+      .filter((item) => props.exists(item.path) && props.matches(item.path))
+      .slice(0, RECENT_SHOWN),
+  );
+  const label = (path: string) =>
+    props.titles[path] ??
+    (path.startsWith(".reports/") ? reportFallback(path) : docName(path));
+  return (
+    <Show when={shown().length > 0}>
+      <Section filtering={props.filtering} name="Recent">
+        <For each={shown()} keyed={(item) => item.path}>
+          {(item) => (
+            <FileButton
+              label={label(item().path)}
+              note={formatAgo(item().at, now())}
+              onSelect={props.onSelect}
+              path={item().path}
+              selected={item().path === props.selected}
+            />
+          )}
+        </For>
+      </Section>
+    </Show>
+  );
+}
 
 export function FileButton(props: {
   path: string;
@@ -166,13 +266,12 @@ export function Reports(props: {
         (!props.filtering && props.folder !== undefined)
       }
     >
-      <section title={props.folder}>
-        <h3 class={groupHeading}>
-          Reports
-          <Show when={props.reports.length > 0}>
-            <span class={countClass}>{props.reports.length}</span>
-          </Show>
-        </h3>
+      <Section
+        count={props.reports.length}
+        filtering={props.filtering}
+        name="Reports"
+        title={props.folder}
+      >
         <For each={shown()} keyed={(report) => report.path}>
           {(report) => (
             <>
@@ -232,7 +331,7 @@ export function Reports(props: {
                   .join(" · ")}
           </Button>
         </Show>
-      </section>
+      </Section>
     </Show>
   );
 }
@@ -382,11 +481,11 @@ export function DocTree(props: {
   );
   return (
     <Show when={props.paths.length > 0}>
-      <section>
-        <h3 class={groupHeading}>
-          Repository
-          <span class={countClass}>{props.total}</span>
-        </h3>
+      <Section
+        count={props.total}
+        filtering={props.filtering}
+        name="Repository"
+      >
         <Nodes
           depth={0}
           forceOpen={props.filtering}
@@ -404,7 +503,7 @@ export function DocTree(props: {
           }}
           titles={props.titles}
         />
-      </section>
+      </Section>
     </Show>
   );
 }
