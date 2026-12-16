@@ -241,7 +241,13 @@ function ConsentDialog(props: { open: boolean; busy: boolean; onAnswer: (count: 
   )
 }
 
-function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (message: string) => void }) {
+function Detail(props: {
+  row: Row
+  level: number
+  ultimate: string
+  onChanged: (message: string) => void
+  onSettled: () => void
+}) {
   const entry = () => props.row.entry
   const [busy, setBusy] = createSignal<string | null>(null)
   const [error, setError] = createSignal<string | null>(null)
@@ -284,12 +290,14 @@ function Detail(props: { row: Row; level: number; ultimate: string; onChanged: (
       }
       return `Updated ${entry().name} to ${to}.`
     })
-  const answer = (count: boolean) => {
+  // The answer is saved before the install runs, so the switch follows it even when the install fails.
+  const answer = async (count: boolean) => {
     const asked = consent()
     setConsent(null)
     if (!asked) return
-    if (asked.kind === 'update') void update(props.row.offer?.version ?? '', count)
-    else void install(asked.trusted, count)
+    if (asked.kind === 'update') await update(props.row.offer?.version ?? '', count)
+    else await install(asked.trusted, count)
+    props.onSettled()
   }
   return (
     <>
@@ -634,6 +642,7 @@ function Marketplace() {
                                 setDone(message)
                                 void list.refetch()
                               }}
+                              onSettled={() => void list.refetch()}
                               row={row()}
                             />
                           </>
