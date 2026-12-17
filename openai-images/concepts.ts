@@ -48,7 +48,7 @@ export async function makeConcepts(
           signal: options.signal,
         },
       )
-      const image = result.output[0]
+      const image = result.output.find((block) => block.type === 'image')
       const file = image ? join(dir, `${args.name}-${index + 1}.jpg`) : undefined
       if (image && file) await writeFile(file, Buffer.from(image.data, 'base64'))
       const cost = result.usage?.cost.total ?? 0
