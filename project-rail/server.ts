@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import { defineExtension } from '@earendil-works/pi-durable'
 import type { ActionContext } from '@/../../server/actions.ts'
 import { updateSettings, userSettingsPath } from '@/../../lib/settings.ts'
+import { personOnly } from './gate.ts'
 import { warmAt } from './warm.ts'
 import { basename, extname, join } from 'node:path'
 
@@ -319,10 +320,6 @@ async function landing(url: string) {
   return list.some((c) => c.label === 'lander' && (c.busy || c.underway))
 }
 
-const personOnly = (ctx: ActionContext) => {
-  if (ctx.by.source !== 'person')
-    throw new Error('Only the user stops or starts a project server: ask them to use the rail menu')
-}
 
 async function local(host: Host, root: unknown) {
   if (typeof root !== 'string') throw new Error('Expected { root: string }')
