@@ -2,19 +2,36 @@
 import {
   ArrowUpRightIcon,
   ArrowDownUpIcon,
+  EllipsisIcon,
   FlameIcon,
   HouseIcon,
   LayoutListIcon,
   XIcon,
 } from '@lucide/solid'
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
+import { Button } from '@/components/ui/button.solid.tsx'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog.solid.tsx'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu.solid.tsx'
 import {
   api,
   cn,
   defineWebExtension,
+  errorMessage,
   holdEscape,
   ROOT,
   useAction,
+  notify,
   useNow,
   useRegionOpen,
   useSurface,
@@ -22,7 +39,7 @@ import {
   useViewport,
 } from '@/sdk/solid'
 import { Footer } from './footer.solid.tsx'
-import { ProjectsAction, SeenAction } from './refs.ts'
+import { HideAction, ProjectsAction, SeenAction, ServerAction, StopCheckAction } from './refs.ts'
 import type { RailProject } from './refs.ts'
 
 /** Lightness and chroma steps inside a group's hue: a project's shade is its place in the group. */
@@ -292,13 +309,141 @@ function useMarkSeen() {
   )
 }
 
+/** Roots whose server the user just started or stopped, until the projects list shows it done. */
+const [pending, setPending] = createSignal<Record<string, 'starting' | 'stopping'>>({})
+/** The project whose Stop waits on the confirm. */
+const [stopping, setStopping] = createSignal<RailProject>()
+let refetchProjects: () => Promise<unknown> = async () => undefined
+
 function useProjects() {
-  const { data } = useAction(ProjectsAction, null, {
+  const { data, refetch } = useAction(ProjectsAction, null, {
     conversation: ROOT,
-    every: 15_000,
+    every: () => (Object.keys(pending()).length ? 3000 : 15_000),
     onError: () => {},
   })
+  createEffect(data, (list) => {
+    const open = Object.entries(pending()).filter(
+      ([root, kind]) => !list?.some((p) => p.root === root && !p.stopped === (kind === 'starting')),
+    )
+    if (open.length !== Object.keys(pending()).length) setPending(Object.fromEntries(open))
+  })
+  refetchProjects = refetch
   return { projects: () => data() ?? [] }
+}
+
+async function control(run: () => Promise<unknown>, root?: string) {
+  try {
+    await run()
+    await refetchProjects()
+  } catch (failure) {
+    if (root) setPending(({ [root]: _, ...rest }) => rest)
+    notify({ level: 'error', message: errorMessage(failure) })
+  }
+}
+
+const setHidden = (project: RailProject, hidden: boolean) =>
+  void control(() => api.action(HideAction, { folder: project.folder, hidden }))
+
+function startServer(project: RailProject) {
+  const root = project.root!
+  setPending((now) => ({ ...now, [root]: 'starting' }))
+  void control(() => api.action(ServerAction, { root, run: true }), root)
+}
+
+/** The ⋯ menu of a local project: hide or show it, stop or start its server. */
+function ProjectMenu(props: { project: RailProject; class?: string }) {
+  const project = () => props.project
+  const act = (value: string) => {
+    if (value === 'hide') setHidden(project(), !project().hidden)
+    if (value === 'start') startServer(project())
+    if (value === 'stop') setStopping(project())
+  }
+  return (
+    <Show when={!project().remote && !project().current && project().root}>
+      <DropdownMenu modal={false} onAction={act}>
+        <DropdownMenuTrigger
+          aria-label={`Actions for ${project().name}`}
+          class={cn(
+            'size-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:grid data-open:text-foreground',
+            props.class,
+          )}
+        >
+          <EllipsisIcon class="size-4" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" class="z-[70] w-44">
+          <DropdownMenuItem class="text-[0.7813rem]" value="hide">
+            {project().hidden ? 'Show in rail' : 'Hide from rail'}
+          </DropdownMenuItem>
+          <Show when={project().stopped}>
+            <DropdownMenuItem class="text-[0.7813rem]" value="start">
+              Start server
+            </DropdownMenuItem>
+          </Show>
+          <Show when={project().unit}>
+            <DropdownMenuItem
+              class="text-[0.7813rem]"
+              confirm={`Opens the confirm to stop the ${project().name} server`}
+              value="stop"
+              variant="destructive"
+            >
+              Stop server…
+            </DropdownMenuItem>
+          </Show>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </Show>
+  )
+}
+
+/** Stop asks once: it names the busy conversations it ends, and waits while the lander is landing. */
+function StopConfirm(props: { project: RailProject }) {
+  const check = useAction(StopCheckAction, { root: props.project.root! }, {
+    conversation: ROOT,
+    onError: () => {},
+  })
+  const fresh = () => check.data()
+  const busy = () => fresh()?.busy ?? 0
+  const landing = () => !!fresh()?.landing
+  const stop = () => {
+    const root = props.project.root!
+    setStopping(undefined)
+    setPending((now) => ({ ...now, [root]: 'stopping' }))
+    void control(() => api.action(ServerAction, { root, run: false }), root)
+  }
+  return (
+    <Dialog open onOpenChange={(open) => !open && setStopping(undefined)}>
+      <DialogContent backdropClass="z-[70]" class="z-[70] sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle class="text-[15px]">Stop {props.project.name}?</DialogTitle>
+          <DialogDescription class="text-[13px]">
+            {check.error() && !check.loading()
+              ? `Could not read what runs there: ${errorMessage(check.error())}`
+              : !fresh() || check.loading()
+                ? 'Checking what runs there…'
+                : landing()
+                  ? 'Its lander is landing work right now. Stop it once the landing is done.'
+                  : busy()
+                    ? `${busy() === 1 ? '1 conversation is' : `${busy()} conversations are`} working there. Stopping ends ${busy() === 1 ? 'it' : 'them'}.`
+                    : 'Nothing is working there. It stays stopped after a reboot until you start it.'}
+          </DialogDescription>
+        </DialogHeader>
+        <div class="flex justify-end gap-2">
+          <Button onClick={() => setStopping(undefined)} size="sm" variant="ghost">
+            Cancel
+          </Button>
+          <Button
+            data-agent-confirm={`Stops the ${props.project.name} server and ends its running agents`}
+            disabled={!fresh() || check.loading() || landing()}
+            onClick={stop}
+            size="sm"
+            variant="destructive"
+          >
+            Stop server
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 /** @ultimate's context as the user reads it: 950, 18K, 125K, 1.2M. */
@@ -552,6 +697,12 @@ function Row(props: {
           </span>
         </span>
       </a>
+      <Show when={compact()}>
+        <ProjectMenu
+          class="grid w-0 opacity-0 group-hover/rail:w-8 group-hover/rail:opacity-100 group-has-data-open/rail:w-8 group-has-data-open/rail:opacity-100 group-has-[:focus-visible]/rail:w-8 group-has-[:focus-visible]/rail:opacity-100"
+          project={project()}
+        />
+      </Show>
     </div>
   )
 }
@@ -577,7 +728,11 @@ const [switcher, setSwitcher] = createSignal(false)
 
 /** "2 questions", "working · 3 agents", then the cache line: the rail's own words for one project. */
 function statusLine(project: RailProject, now: number) {
+  const changing = project.root ? pending()[project.root] : undefined
+  if (changing) return `${changing}…`
+  if (project.stopped) return project.hidden ? 'stopped · hidden' : 'stopped'
   const parts = [
+    project.hidden ? 'hidden' : '',
     project.waiting ? `${project.waiting} ${project.waiting === 1 ? 'question' : 'questions'}` : '',
     project.paused
       ? 'paused'
@@ -598,7 +753,8 @@ function SwitcherRow(props: {
   return (
     <div
       class={cn(
-        'flex min-h-14 items-stretch gap-1 rounded-lg',
+        'flex min-h-14 items-center gap-1 rounded-lg pr-1',
+        (project().hidden || project().stopped) && '[&>a]:opacity-55',
         project().parent &&
           'relative ml-2.5 w-[calc(100%-0.625rem)] before:absolute before:-top-1 before:bottom-0 before:-left-px before:w-px before:bg-border/70',
         project().current && 'bg-accent text-foreground',
@@ -608,9 +764,10 @@ function SwitcherRow(props: {
         aria-busy={props.leaving.is(project()) ? 'true' : undefined}
         aria-current={project().current ? 'page' : undefined}
         class="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/60"
-        href={href(project(), false)}
+        href={project().stopped ? undefined : href(project(), false)}
         onClick={(event) => {
-          if (project().current) {
+          if (project().stopped) event.preventDefault()
+          else if (project().current) {
             event.preventDefault()
             setSwitcher(false)
           } else props.leaving.open(project())(event)
@@ -669,6 +826,22 @@ function SwitcherRow(props: {
           {project().waiting}
         </a>
       </Show>
+      <Show when={project().hidden && !project().stopped}>
+        <Button onClick={() => setHidden(project(), false)} size="sm" variant="ghost">
+          Show
+        </Button>
+      </Show>
+      <Show when={project().stopped && !pending()[project().root!]}>
+        <Button
+          data-agent-confirm={`Starts the ${project().name} server`}
+          onClick={() => startServer(project())}
+          size="sm"
+          variant="outline"
+        >
+          Start
+        </Button>
+      </Show>
+      <ProjectMenu class="grid size-11" project={project()} />
     </div>
   )
 }
@@ -697,7 +870,7 @@ function Switcher(props: {
     <div
       aria-label="All projects"
       aria-modal="true"
-      class="fixed inset-0 z-[60] flex flex-col bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+      class="fixed inset-0 z-[60] flex flex-col bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:inset-y-2 md:right-auto md:left-12 md:w-96 md:rounded-lg md:border md:shadow-xl"
       role="dialog"
     >
       <div class="flex h-14 shrink-0 items-center justify-between border-b border-border/70 pr-[max(0.5rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))]">
@@ -751,8 +924,13 @@ function Rail() {
   const now = useNow(60_000)
   const leaving = useLeaving()
   const home = () => projects().find((project) => project.home)
-  const order = useOrder(() => projects().filter((project) => !project.home))
+  const order = useOrder(() =>
+    projects().filter((project) => !project.home && !project.hidden && !project.stopped),
+  )
   const groups = order.groups
+  const everyGroup = createMemo(() =>
+    blocks(sortedByPending(projects().filter((project) => !project.home))),
+  )
   return (
     <Show when={projects().length >= 2 && (viewport() !== 'phone' || sidebar())}>
       <nav
@@ -842,6 +1020,17 @@ function Rail() {
               </span>
             </a>
             <SortToggle class="hidden group-hover/rail:grid group-has-data-open/rail:grid group-has-[:focus-visible]/rail:grid" />
+            <Show when={viewport() !== 'phone'}>
+              <button
+                aria-label="All projects"
+                class="hidden size-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none group-hover/rail:grid group-has-data-open/rail:grid group-has-[:focus-visible]/rail:grid hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => setSwitcher(true)}
+                title="All projects, hidden and stopped too"
+                type="button"
+              >
+                <LayoutListIcon class="size-4" />
+              </button>
+            </Show>
           </div>
           <Show when={viewport() === 'phone'}>
             <button
@@ -877,8 +1066,11 @@ function Rail() {
             </Show>
           </div>
         </div>
-        <Show when={viewport() === 'phone' && switcher()}>
-          <Switcher groups={groups()} leaving={leaving} now={now()} />
+        <Show when={switcher()}>
+          <Switcher groups={everyGroup()} leaving={leaving} now={now()} />
+        </Show>
+        <Show when={stopping()} keyed>
+          {(project) => <StopConfirm project={project} />}
         </Show>
       </nav>
     </Show>

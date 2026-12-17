@@ -42,6 +42,14 @@ export type RailProject = {
   tokens?: number
   /** When @ultimate last got an answer (ms, `conversations.context`' `at`); its prompt cache is warm for an hour after it. */
   contextAt?: number
+  /** Project folder, for a local project the rail can stop or start. */
+  root?: string
+  /** It runs in its own `ultimate@` unit, so the rail offers Stop. */
+  unit?: boolean
+  /** Its server is stopped: it shows only in All projects, with Start. `url` is then only a key. */
+  stopped?: boolean
+  /** Its folder is in `projectRail.hidden`: it shows only in All projects. */
+  hidden?: boolean
   /** Id of the oldest open question the user never opened in that project's Inbox; a tap on its tile opens it. */
   unseen?: number
 }
@@ -51,3 +59,15 @@ export const ProjectsAction = actionRef<null, RailProject[]>('project-rail', 'pr
 
 /** `{ message }`: the user has the question `message` open in this project's Inbox. User-only. */
 export const SeenAction = actionRef<{ message: number }, null>('project-rail', 'seen')
+
+/** `{ folder, hidden }`: hides the project from the rail or shows it again. */
+export const HideAction = actionRef<{ folder: string; hidden: boolean }, null>('project-rail', 'hide')
+
+/** `{ root }`: what a Stop would end: busy conversations, and whether its lander is landing. */
+export const StopCheckAction = actionRef<{ root: string }, { busy: number; landing: boolean }>(
+  'project-rail',
+  'stopCheck',
+)
+
+/** `{ root, run }`: starts (enable --now) or stops (disable --now) the project's unit. User-only. */
+export const ServerAction = actionRef<{ root: string; run: boolean }, null>('project-rail', 'server')
