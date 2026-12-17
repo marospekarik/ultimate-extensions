@@ -38,6 +38,8 @@ import {
   useUiState,
   useViewport,
 } from '@/sdk/solid'
+import { MenuContextTrigger } from '@ui-sdk/solid/menu'
+import type { JSX } from '@solidjs/web'
 import { Footer } from './footer.solid.tsx'
 import { HideAction, ProjectsAction, SeenAction, ServerAction, StopCheckAction } from './refs.ts'
 import type { RailProject } from './refs.ts'
@@ -350,8 +352,11 @@ function startServer(project: RailProject) {
   void control(() => api.action(ServerAction, { root, run: true }), root)
 }
 
-/** The ⋯ menu of a local project: hide or show it, stop or start its server. */
-function ProjectMenu(props: { project: RailProject; class?: string }) {
+/**
+ * The menu of a local project: hide or show it, stop or start its server. A long press or right-click on `children`
+ * opens it, and so does the ⋯ button when `button` gives its classes.
+ */
+function ProjectMenu(props: { project: RailProject; button?: string; children: JSX.Element }) {
   const project = () => props.project
   const act = (value: string) => {
     if (value === 'hide') setHidden(project(), !project().hidden)
@@ -359,17 +364,23 @@ function ProjectMenu(props: { project: RailProject; class?: string }) {
     if (value === 'stop') setStopping(project())
   }
   return (
-    <Show when={!project().remote && !project().current && project().root}>
+    <Show
+      fallback={props.children}
+      when={!project().remote && !project().current && project().root}
+    >
       <DropdownMenu modal={false} onAction={act}>
-        <DropdownMenuTrigger
-          aria-label={`Actions for ${project().name}`}
-          class={cn(
-            'size-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:grid data-open:text-foreground',
-            props.class,
-          )}
-        >
-          <EllipsisIcon class="size-4" />
-        </DropdownMenuTrigger>
+        <MenuContextTrigger class="contents [&_a]:select-none [&_a]:[-webkit-touch-callout:none]">{props.children}</MenuContextTrigger>
+        <Show when={props.button}>
+          <DropdownMenuTrigger
+            aria-label={`Actions for ${project().name}`}
+            class={cn(
+              'size-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:grid data-open:text-foreground',
+              props.button,
+            )}
+          >
+            <EllipsisIcon class="size-4" />
+          </DropdownMenuTrigger>
+        </Show>
         <DropdownMenuContent align="start" class="z-[70] w-44">
           <DropdownMenuItem class="text-[0.7813rem]" value="hide">
             {project().hidden ? 'Show in rail' : 'Hide from rail'}
@@ -599,6 +610,14 @@ function Row(props: {
       )}
       data-rail-url={project().url}
     >
+      <ProjectMenu
+        button={
+          compact()
+            ? 'grid w-0 opacity-0 group-hover/rail:w-8 group-hover/rail:opacity-100 group-has-data-open/rail:w-8 group-has-data-open/rail:opacity-100 group-has-[:focus-visible]/rail:w-8 group-has-[:focus-visible]/rail:opacity-100'
+            : undefined
+        }
+        project={project()}
+      >
       <a
         aria-busy={props.leaving.is(project()) ? 'true' : undefined}
         aria-current={project().current ? 'page' : undefined}
@@ -697,12 +716,7 @@ function Row(props: {
           </span>
         </span>
       </a>
-      <Show when={compact()}>
-        <ProjectMenu
-          class="grid w-0 opacity-0 group-hover/rail:w-8 group-hover/rail:opacity-100 group-has-data-open/rail:w-8 group-has-data-open/rail:opacity-100 group-has-[:focus-visible]/rail:w-8 group-has-[:focus-visible]/rail:opacity-100"
-          project={project()}
-        />
-      </Show>
+      </ProjectMenu>
     </div>
   )
 }
@@ -760,6 +774,7 @@ function SwitcherRow(props: {
         project().current && 'bg-accent text-foreground',
       )}
     >
+      <ProjectMenu button="grid size-11" project={project()}>
       <a
         aria-busy={props.leaving.is(project()) ? 'true' : undefined}
         aria-current={project().current ? 'page' : undefined}
@@ -810,6 +825,7 @@ function SwitcherRow(props: {
           </span>
         </span>
       </a>
+      </ProjectMenu>
       <Show when={project().waiting}>
         <a
           aria-label={waitingHint(project(), props.now)}
@@ -841,7 +857,6 @@ function SwitcherRow(props: {
           Start
         </Button>
       </Show>
-      <ProjectMenu class="grid size-11" project={project()} />
     </div>
   )
 }
