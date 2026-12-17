@@ -27,6 +27,7 @@ import {
   commitAndPush,
   ensureClone,
   fetchMain,
+  githubFresh,
   githubGet,
   githubSigningKeys,
   keyOf,
@@ -171,20 +172,24 @@ async function channel(host: ExtensionHost, setting: Setting): Promise<Git> {
 async function signers(host: ExtensionHost, git: Git, setting: Setting) {
   const text = (await tipOf(git, REMOTE_REF)) ? await readText(git, REMOTE_REF, FOUNDERS) : undefined
   const all = parseSigners(text ?? '')
-  if (localRepo(setting.repo)) return { all, ok: admitted(all, 'local', {}) }
+  if (localRepo(setting.repo)) return { all, failed: [] as string[], ok: admitted(all, 'local', {}) }
   const keys: { [login: string]: string[] } = {}
+  const failed: string[] = []
   for (const s of all) {
     const login = setting.logins[s.principal] ?? s.principal
-    keys[login] ??= await githubSigningKeys(login).catch(() => [])
+    keys[login] ??= await githubSigningKeys(login).catch((error: unknown) => {
+      failed.push(`Could not read ${login}'s signing keys on GitHub: ${(error as Error).message}`)
+      return []
+    })
   }
-  return { all, ok: admitted(all, keys, Object.fromEntries(all.map((s) => [s.principal, setting.logins[s.principal] ?? s.principal]))) }
+  return { all, failed, ok: admitted(all, keys, Object.fromEntries(all.map((s) => [s.principal, setting.logins[s.principal] ?? s.principal]))) }
 }
 
-async function setupProblems(setting: Setting, all: { principal: string; key: string }[], ok: { principal: string }[]) {
-  const problems: string[] = []
+async function setupProblems(setting: Setting, all: { principal: string; key: string }[], ok: { principal: string }[], failed: string[]) {
+  const problems = [...failed]
   for (const name of [setting.me, setting.partner]) {
     if (!all.some((s) => s.principal === name)) problems.push(`${name} has no line in the channel's founders file`)
-    else if (!ok.some((s) => s.principal === name)) problems.push(`${name}'s key is not a Signing Key on GitHub account ${setting.logins[name] ?? name}`)
+    else if (!ok.some((s) => s.principal === name) && !failed.length) problems.push(`${name}'s key is not a Signing Key on GitHub account ${setting.logins[name] ?? name}`)
   }
   const pub = await new Promise<string | undefined>((resolve) =>
     execFile('ssh-keygen', ['-y', '-P', '', '-f', setting.signingKey], (error, stdout) => resolve(error ? undefined : keyOf(stdout))),
@@ -198,8 +203,8 @@ async function setupProblems(setting: Setting, all: { principal: string; key: st
 /** Everything on the channel, as the cards both people see. */
 async function load(host: ExtensionHost, setting: Setting, git: Git, local: Local) {
   const tip = await tipOf(git, REMOTE_REF)
-  const { all, ok } = await signers(host, git, setting)
-  const setup = await setupProblems(setting, all, ok)
+  const { all, ok, failed } = await signers(host, git, setting)
+  const setup = await setupProblems(setting, all, ok, failed)
   const files = tip ? await readCards(git, REMOTE_REF, ok, stateOf(host).cache) : []
   const cards = new Map<string, CardView>()
   const shares = files.filter((f) => f.ok && f.record?.type === 'share').map((f) => f.record as Share)
@@ -267,6 +272,7 @@ async function refresh(host: ExtensionHost, fetch: boolean): Promise<View> {
   const setting = await settingOf(host)
   const state = stateOf(host)
   if (typeof setting === 'string') return { project: projectName(host), enabled: false, setup: [setting], incoming: [], outgoing: {} }
+  if (!setting.projects.includes(projectName(host))) return { project: projectName(host), enabled: false, setup: [], incoming: [], outgoing: {} }
   return serial(async () => {
     const git = await channel(host, setting)
     state.refused = await publicRefusal(setting.repo, githubGet)
@@ -298,7 +304,7 @@ async function refresh(host: ExtensionHost, fetch: boolean): Promise<View> {
 const signing = (setting: Setting) => ({ key: setting.signingKey, name: setting.me, login: setting.logins[setting.me] ?? setting.me })
 
 async function push(host: ExtensionHost, setting: Setting, git: Git, entry: Local['pending'][number]) {
-  const refused = await publicRefusal(setting.repo, githubGet)
+  const refused = await publicRefusal(setting.repo, githubFresh)
   if (refused) throw new Error(refused)
   return commitAndPush(git, signing(setting), async (tip) => {
     if (tip) {
@@ -547,7 +553,7 @@ export default function collab(host: ExtensionHost) {
   host.onOpen(async (opened) => {
     await learnName(host)
     const setting = await settingOf(host)
-    if (typeof setting === 'string' || (inPreview() && !localRepo(setting.repo))) return
+    if (typeof setting === 'string' || (inPreview() && !localRepo(setting.repo)) || !setting.projects.includes(projectName(host))) return
     const tick = () => {
       state.ticking ??= refresh(host, true)
         .then(() => undefined)
