@@ -112,8 +112,7 @@ function Card(props: { row: Row; onOpen: () => void }) {
 // ── The detail ──
 
 const compatText = {
-  works: 'The nightly check type-checks it against the latest Ultimate release and main.',
-  'broken-main': 'It works on the latest Ultimate release, but upstream main breaks it. The next release may break it.',
+  works: 'The weekly check type-checks it against the latest Ultimate release.',
   'broken-release': 'It does not type-check against the latest Ultimate release. It can fail to load.',
 } as const
 
@@ -125,7 +124,6 @@ function CompatNote(props: { row: Row }) {
           class={cn(
             'mt-2 rounded-md border px-2.5 py-2 text-[12px]',
             compat().state === 'works' && 'border-success/30',
-            compat().state === 'broken-main' && 'border-warning/40',
             compat().state === 'broken-release' && 'border-destructive/40',
           )}
         >

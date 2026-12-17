@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   badgeOf,
+  readCompat,
   blockOf,
   blockedSource,
   readCountSetting,
@@ -137,15 +138,15 @@ test('compat badges', () => {
   const report = {
     generatedAt: '',
     release: { tag: 'v2026.12.1', level: 2 },
-    main: { commit: 'abc', level: 2 },
     extensions: {
       a: { version: '1.0.0', state: 'works' as const },
-      b: { version: '1.0.0', state: 'broken-main' as const },
+      b: { version: '1.0.0', state: 'broken-main' as 'works' },
       c: { version: '1.0.0', state: 'broken-release' as const },
     },
   }
   assert.deepEqual(badgeOf(report, 'a', true), { label: 'Works with 2026.12', tone: 'success', state: 'works' })
-  assert.equal(badgeOf(report, 'b', true).label, 'Breaks on main')
+  // An old compat.json with broken-main reads as works.
+  assert.equal(badgeOf(readCompat(report), 'b', true).label, 'Works with 2026.12')
   assert.equal(badgeOf(report, 'c', true).tone, 'danger')
   assert.deepEqual(badgeOf(report, 'd', true, 'v2026.12.1'), { label: 'Works with 2026.12', tone: 'success', state: 'unchecked' })
   assert.equal(badgeOf(null, 'd', false).label, 'Not compatible')
