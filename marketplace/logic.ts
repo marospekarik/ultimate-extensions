@@ -35,8 +35,8 @@ export type CatalogueEntry = {
 export type Compat = { levels: { level: number; from: string }[]; pinned?: string }
 export type Catalogue = { schema: number; generatedAt: string; compat: Compat; extensions: CatalogueEntry[] }
 
-/** The nightly check's result per extension (`compat.json` beside the catalogue). */
-export type CompatState = 'works' | 'broken-main' | 'broken-release'
+/** The compatibility check's result per extension (`compat.json` beside the catalogue). It checks the latest Ultimate release only. */
+export type CompatState = 'works' | 'broken-release'
 export type CompatEntry = {
   version: string
   state: CompatState
@@ -44,12 +44,10 @@ export type CompatEntry = {
   hidden?: boolean
   issue?: { url: string } | null
   release?: { ok: boolean; output?: string }
-  main?: { ok: boolean; output?: string }
 }
 export type CompatReport = {
   generatedAt: string
   release: { tag: string; level: number }
-  main: { commit: string; level: number }
   extensions: Record<string, CompatEntry>
 }
 
@@ -59,12 +57,17 @@ export type Badge = { label: string; tone: 'success' | 'warning' | 'danger'; sta
 /** `v2026.12.1` → `2026.12`. */
 export const shortTag = (tag: string) => tag.replace(/^v/, '').split('.').slice(0, 2).join('.')
 
-/** The badge for one extension: the nightly state when there is one, else whether a version fits this Ultimate. */
+/** An older compat.json can say `broken-main`: that version worked on the release, so it reads as `works`. */
+export function readCompat(data: CompatReport): CompatReport {
+  for (const entry of Object.values(data.extensions ?? {})) if ((entry.state as string) === 'broken-main') entry.state = 'works'
+  return data
+}
+
+/** The badge for one extension: the checked state when there is one, else whether a version fits this Ultimate. */
 export function badgeOf(report: CompatReport | null, id: string, fits: boolean, pinned?: string): Badge {
   const entry = report?.extensions[id]
   const release = report ? shortTag(report.release.tag) : pinned ? shortTag(pinned) : ''
   if (entry?.state === 'broken-release') return { label: 'Broken on latest', tone: 'danger', state: entry.state }
-  if (entry?.state === 'broken-main') return { label: 'Breaks on main', tone: 'warning', state: entry.state }
   if (entry?.state === 'works') return { label: `Works with ${release}`, tone: 'success', state: entry.state }
   return fits
     ? { label: release ? `Works with ${release}` : 'Compatible', tone: 'success', state: 'unchecked' }

@@ -12,7 +12,7 @@ export type Row = {
   blocked: Blocked | null
   /** The compatibility label the list and the detail show. */
   badge: Badge
-  /** The nightly check's result, null before it checked this extension. */
+  /** The compatibility check's result, null before it checked this extension. */
   compat: { state: CompatState; redSince: string | null; issue: string | null; hidden: boolean; note: string } | null
   /** The version Install or Update would fetch; null when none fits this Ultimate. */
   offer: CatalogueVersion | null

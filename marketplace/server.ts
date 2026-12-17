@@ -18,6 +18,7 @@ import {
   writeCountSetting,
   chooseVersion,
   compatSource,
+  readCompat,
   levelOf,
   lockPath,
   lockText,
@@ -119,7 +120,7 @@ async function load(ctx: Ctx, refresh: boolean): Promise<{ cache: Cache; stale: 
     } catch {
       blocked = cached?.blocked ?? []
     }
-    // The nightly check writes compat.json; before its first night there is none.
+    // The compatibility check writes compat.json; before its first run there is none.
     let compat: CompatReport | null = null
     try {
       const data = JSON.parse(new TextDecoder().decode(await fetchBytes(compatSource(source), isLocal(source))))
@@ -178,7 +179,7 @@ async function view(ctx: Ctx, refresh: boolean): Promise<ViewOrSetup> {
   const level = levelOf(version, cache.catalogue.compat)
   const lock = readLock(lockPath(ctx.host.userHome))
   const updates = new Set(selectUpdates(cache.catalogue, lock, level).map((u) => u.id))
-  const report = cache.compat ?? null
+  const report = cache.compat ? readCompat(cache.compat) : null
   const blocked = cache.blocked ?? []
   const rows: Row[] = cache.catalogue.extensions.map((entry) => {
     const own = lock.extensions[entry.id]
@@ -197,9 +198,7 @@ async function view(ctx: Ctx, refresh: boolean): Promise<ViewOrSetup> {
             redSince: compat.redSince ?? null,
             issue: compat.issue?.url ?? null,
             hidden: compat.hidden === true,
-            note: `https://github.com/ultimate-extensions/marketplace/blob/main/docs/changes/${
-              compat.state === 'broken-main' ? report!.main.level : report!.release.level
-            }.md`,
+            note: `https://github.com/ultimate-extensions/marketplace/blob/main/docs/changes/${report!.release.level}.md`,
           }
         : null,
       offer,
