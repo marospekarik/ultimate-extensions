@@ -294,7 +294,7 @@ const unitOf = async (root: string) =>
 
 /** The project's own `ultimate@` unit when its running process lives in it; the host project (no unit) has none. */
 async function runningUnit(project: Project) {
-  if (!project.root || !project.running) return undefined
+  if (!project.root || !project.running || project.current) return undefined
   try {
     const cgroup = await readFile(`/proc/${project.running.pid}/cgroup`, 'utf8')
     const unit = cgroup.trim().split('/').at(-1)
@@ -356,7 +356,7 @@ export const actions = {
     const live = all
       .filter((project) => !hosted.has(project.name))
       .map((project) =>
-        project.current ? { ...project, running: { url: host.system().process.url } } : project,
+        project.current ? { ...project, running: { pid: process.pid, url: host.system().process.url } } : project,
       )
       .filter((project) => project.running)
       .toSorted((a, b) => a.name.localeCompare(b.name))
