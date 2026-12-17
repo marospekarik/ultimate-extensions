@@ -1,14 +1,21 @@
+import { execFile } from 'node:child_process'
 import { readFile, rename, stat, writeFile } from 'node:fs/promises'
-import { hostname } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
+import { promisify } from 'node:util'
 import { defineExtension } from '@earendil-works/pi-durable'
+import type { ActionContext } from '@/../../server/actions.ts'
+import { updateSettings, userSettingsPath } from '@/../../lib/settings.ts'
+import { personOnly } from './gate.ts'
 import { warmAt } from './warm.ts'
 import { basename, extname, join } from 'node:path'
+
+const run = promisify(execFile)
 
 type Project = {
   name: string
   root?: string
   current: boolean
-  running?: { url: string }
+  running?: { pid: number; url: string }
 }
 type Host = {
   userHome: string
@@ -260,19 +267,65 @@ async function ports(userHome: string): Promise<Record<string, { port: number }>
   }
 }
 
-/** Projects hosted on other machines: `remotes` in the user settings maps machine → project → URL. */
-async function remotes(userHome: string) {
+/**
+ * From the user settings: projects hosted on other machines (`remotes` maps machine → project → URL) and the project
+ * folders hidden from the rail (`projectRail.hidden`).
+ */
+async function settingsOf(userHome: string) {
   try {
-    const settings = JSON.parse(await readFile(join(userHome, '.ultimate/settings.json'), 'utf8'))
-    return Object.entries(
-      (settings.remotes ?? {}) as Record<string, Record<string, string>>,
-    ).flatMap(([machine, projects]) =>
-      Object.entries(projects).map(([name, url]) => ({ machine, name, url })),
-    )
+    const settings = JSON.parse(await readFile(userSettingsPath(userHome), 'utf8'))
+    const hidden: unknown = settings.projectRail?.hidden
+    return {
+      remote: Object.entries(
+        (settings.remotes ?? {}) as Record<string, Record<string, string>>,
+      ).flatMap(([machine, projects]) =>
+        Object.entries(projects).map(([name, url]) => ({ machine, name, url })),
+      ),
+      hidden: new Set(Array.isArray(hidden) ? hidden.filter((name) => typeof name === 'string') : []),
+    }
   } catch {
-    // Unreadable settings mean no remotes are listed.
-    return []
+    // Unreadable settings mean no remotes and nothing hidden.
+    return { remote: [], hidden: new Set<string>() }
   }
+}
+
+const unitOf = async (root: string) =>
+  `ultimate@${(await run('systemd-escape', ['--path', root])).stdout.trim()}.service`
+
+/** The project's own `ultimate@` unit when its running process lives in it; the host project (no unit) has none. */
+async function runningUnit(project: Project) {
+  if (!project.root || !project.running) return undefined
+  try {
+    const cgroup = await readFile(`/proc/${project.running.pid}/cgroup`, 'utf8')
+    const unit = cgroup.trim().split('/').at(-1)
+    return unit === (await unitOf(project.root)) ? unit : undefined
+  } catch {
+    // A process that just ended, or a machine without systemd, offers no Stop.
+    return undefined
+  }
+}
+
+/** A local project that is not running and can be started: its folder exists and it is not a throwaway under /tmp. */
+async function startable(project: Project) {
+  if (!project.root || project.running || project.current || project.root.startsWith(tmpdir())) return false
+  return (await stat(project.root).catch(() => undefined))?.isDirectory() ?? false
+}
+
+/** Whether that project's @lander is landing work right now (its conversations, read as `ultimate.conversations` does). */
+async function landing(url: string) {
+  const list = await call<{ label?: string; busy?: boolean; underway?: boolean }[]>(url, 'codemode', 'read', {
+    op: 'conversations',
+    args: [],
+  })
+  return list.some((c) => c.label === 'lander' && (c.busy || c.underway))
+}
+
+
+async function local(host: Host, root: unknown) {
+  if (typeof root !== 'string') throw new Error('Expected { root: string }')
+  const project = (await host.projects()).find((p) => p.root === root)
+  if (!project) throw new Error(`${root} is not a known project`)
+  return project
 }
 
 export const actions = {
@@ -293,10 +346,10 @@ export const actions = {
   },
 
   async projects(_args: unknown, { host }: { host: Host }) {
-    const [all, registry, remote] = await Promise.all([
+    const [all, registry, { remote, hidden }] = await Promise.all([
       host.projects(),
       ports(host.userHome),
-      remotes(host.userHome),
+      settingsOf(host.userHome),
     ])
     const here = hostname()
     const hosted = new Set(remote.map((r) => r.name))
@@ -307,8 +360,14 @@ export const actions = {
       )
       .filter((project) => project.running)
       .toSorted((a, b) => a.name.localeCompare(b.name))
+    const stopped = (
+      await Promise.all(all.map(async (p) => ((await startable(p)) && !hosted.has(p.name) ? [p] : [])))
+    )
+      .flat()
+      .toSorted((a, b) => a.name.localeCompare(b.name))
     const abbr = abbreviations([
       ...live.map((project) => project.name),
+      ...stopped.map((project) => project.name),
       ...remote.map((r) => r.name),
     ])
     const file = await readRailFile(host.userHome)
@@ -320,7 +379,7 @@ export const actions = {
     const remoteTiles = remote.map(async (r, i) => ({
       name: r.name,
       folder: r.name,
-      abbr: abbr[live.length + i],
+      abbr: abbr[live.length + stopped.length + i],
       current: false,
       url: r.url,
       machine: r.machine,
@@ -336,7 +395,7 @@ export const actions = {
         const url = project.running!.url
         const port = project.root ? registry[project.root]?.port : undefined
         const key = project.root ?? project.name
-        const { open, ...rest } = await details(url)
+        const [{ open, ...rest }, unit] = await Promise.all([details(url), runningUnit(project)])
         const known = new Set(inbox[key] ?? [])
         if (open) inbox[key] = [...known].filter((id) => open.includes(id))
         const unseen = project.current ? undefined : open?.find((id) => !known.has(id))
@@ -351,8 +410,26 @@ export const actions = {
           ...(await icon(basename(project.root ?? project.name))),
           ...(file.home === basename(project.root ?? project.name) ? { home: true } : {}),
           ...(port ? { tailnetPort: port } : {}),
+          ...(unit ? { root: project.root, unit: true } : {}),
+          ...(hidden.has(basename(project.root ?? project.name)) ? { hidden: true } : {}),
           ...rest,
           ...(unseen === undefined ? {} : { unseen }),
+        }
+      }),
+      ...stopped.map(async (project, i) => {
+        const folder = basename(project.root!)
+        return {
+          name: project.name,
+          folder,
+          abbr: abbr[live.length + i],
+          current: false,
+          url: `stopped:${project.root}`,
+          machine: here,
+          root: project.root,
+          stopped: true,
+          ...place(folder, true),
+          ...(await icon(folder)),
+          ...(hidden.has(folder) ? { hidden: true } : {}),
         }
       }),
       ...remoteTiles.map(async (tile) => {
@@ -364,9 +441,53 @@ export const actions = {
       await writeRailFile(host.userHome, { ...file, inbox })
     return nested(tiles, file.parents)
   },
+
+  /** `{ folder, hidden }`: adds the folder to `projectRail.hidden` in the user settings, or removes it. */
+  async hide(args: unknown, ctx: ActionContext) {
+    const { folder, hidden } = (args ?? {}) as { folder?: unknown; hidden?: unknown }
+    if (typeof folder !== 'string' || typeof hidden !== 'boolean')
+      throw new Error('Expected { folder: string, hidden: boolean }')
+    await updateSettings(userSettingsPath(ctx.host.userHome), (settings) => {
+      const rail = (settings.projectRail ?? {}) as { hidden?: string[] }
+      const rest = (rail.hidden ?? []).filter((name) => name !== folder)
+      settings.projectRail = { ...rail, hidden: hidden ? [...rest, folder] : rest }
+    })
+    return null
+  },
+
+  /** `{ root }`: busy conversations and whether its lander is landing, for the Stop confirm. */
+  async stopCheck(args: unknown, { host }: { host: Host }) {
+    const project = await local(host, (args as { root?: unknown })?.root)
+    if (!project.running) throw new Error(`${project.name} is not running`)
+    const [status, landingNow] = await Promise.all([
+      call<{ busy?: number }>(project.running.url, 'status', 'status'),
+      landing(project.running.url),
+    ])
+    return { busy: status.busy ?? 0, landing: landingNow }
+  },
+
+  /** `{ root, run }`: stops the project's unit and disables it (a reboot keeps it stopped), or enables and starts it. User-only. */
+  async server(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const host = ctx.host as unknown as Host
+    const { root, run: on } = (args ?? {}) as { root?: unknown; run?: unknown }
+    if (typeof on !== 'boolean') throw new Error('Expected { root: string, run: boolean }')
+    const project = await local(host, root)
+    if (on) {
+      if (!(await startable(project))) throw new Error(`${project.name} is running or cannot be started here`)
+      await run('systemctl', ['--user', 'enable', '--now', await unitOf(project.root!)])
+      return null
+    }
+    const unit = await runningUnit(project)
+    if (!unit) throw new Error(`${project.name} does not run in its own ultimate@ unit, so the rail cannot stop it`)
+    if (await landing(project.running!.url))
+      throw new Error(`${project.name}'s lander is landing work; stop it once the landing is done`)
+    await run('systemctl', ['--user', 'disable', '--now', unit])
+    return null
+  },
 }
 
-export const userActions = ['seen']
+export const userActions = ['seen', 'server']
 
 export default function projectRail() {
   return defineExtension({ name: 'project-rail' })
