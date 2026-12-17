@@ -12,7 +12,9 @@ both answers to the branch in one input.
   `founders` file, and that key is a Signing Key of the writer's GitHub account. Unsigned, forged and edited records
   are shown as refused and never reach a branch.
 - **Privacy.** The extension pushes only to a private GitHub repository or a local path. It asks GitHub before every
-  push; a public or unknown repository is refused. Nothing is written into the project's own repository.
+  push; a public or unknown repository is refused. Calls to GitHub use the `gh` login's token (`gh auth token`). A
+  tick keeps the visibility and each founder's signing keys for an hour, and keeps the last good answer when a call
+  fails. Only the projects in `collab.projects` tick. Nothing is written into the project's own repository.
 - **Screenshots.** Each one is re-encoded as WebP, at most 1600 px and 400 KB (`ffmpeg` with libwebp). A larger one is
   left out, and the card says so.
 - **The asker's card.** It stays open. A line shows what was sent; **Update for vavo** sends a new revision after you

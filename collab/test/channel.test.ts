@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { answerPath, differences, shortPicks, noteFor, parsePath, reminder, REMINDER_MS, sharePath } from '../cards.ts'
 import type { Question, Reply, Share } from '../cards.ts'
-import { commitAndPush, ensureClone, publicRefusal, readCards, REMOTE_REF, parseSigners } from '../channel.ts'
+import { cachedGet, commitAndPush, ensureClone, publicRefusal, readCards, REMOTE_REF, parseSigners } from '../channel.ts'
 import type { Git } from '../channel.ts'
 
 const questions: Question[] = [
@@ -130,4 +130,21 @@ test('only card files parse as channel paths', () => {
 
 test('short picks name the key and the label', () => {
   assert.equal(shortPicks(questions, [{ question: 'Which channel?', answer: 'Git' }, { question: 'Ship it?', answer: 'Yes' }]), '1a Git · Yes')
+})
+
+test('a used-up rate limit is named as such, and a kept private answer is reused', async () => {
+  const repo = 'git@github.com:LoraPilot/ultimate-collab.git'
+  const until = new Date(2026, 11, 17, 15, 37).getTime()
+  assert.match((await publicRefusal(repo, async () => ({ status: 403, limitedUntil: until })))!, /^GitHub's rate limit is used up until 15:37/)
+  const answers = [{ status: 200, json: { private: true } }, { status: 403, limitedUntil: until }]
+  let calls = 0
+  const get = cachedGet(async () => answers[calls++]!, 0)
+  assert.equal(await publicRefusal(repo, get), undefined)
+  assert.equal(await publicRefusal(repo, get), undefined)
+  assert.equal(calls, 2)
+  const hourly = cachedGet(async () => answers[calls++]!, 60 * 60_000)
+  calls = 0
+  await publicRefusal(repo, hourly)
+  await publicRefusal(repo, hourly)
+  assert.equal(calls, 1)
 })

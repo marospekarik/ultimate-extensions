@@ -215,31 +215,72 @@ export async function commitAndPush(git: Git, signing: Signing, plan: (tip: stri
 
 // ---------- the remote's visibility ----------
 
+export type GithubAnswer = { status: number; json?: unknown; limitedUntil?: number }
+export type GithubGet = (url: string) => Promise<GithubAnswer>
+
+const limitText = (until: number) => `GitHub's rate limit is used up until ${new Date(until).toTimeString().slice(0, 5)}`
+const good = (answer: GithubAnswer) => answer.status === 200 || answer.status === 404
+
 /**
  * Why the channel may not carry cards, or undefined when it may: only a private GitHub repository or a local path.
- * GitHub answers an anonymous request for a private repository with 404; anything but a clear "private" refuses.
+ * GitHub answers a request for a private repository it does not show this user with 404; anything but a clear
+ * "private" refuses.
  */
-export async function publicRefusal(url: string, get: (url: string) => Promise<{ status: number; json?: { private?: boolean } }>): Promise<string | undefined> {
+export async function publicRefusal(url: string, get: GithubGet): Promise<string | undefined> {
   const remote = remoteKind(url)
   if (remote.kind === 'local') return undefined
   if (remote.kind === 'other') return `The channel ${url} is not a GitHub repository or a local path; cards go only to a private GitHub repository`
-  const answer = await get(`https://api.github.com/repos/${remote.owner}/${remote.repo}`).catch((error: unknown) => ({ status: 0, error }))
+  const answer: GithubAnswer = await get(`https://api.github.com/repos/${remote.owner}/${remote.repo}`).catch(() => ({ status: 0 }))
+  const json = answer.json as { private?: boolean } | undefined
   if (answer.status === 404) return undefined
-  if (answer.status === 200 && 'json' in answer && answer.json?.private === false)
+  if (answer.status === 200 && json?.private === false)
     return `The channel ${remote.owner}/${remote.repo} is public: cards carry private product details, so nothing is pushed. Make the repository private`
-  if (answer.status === 200 && 'json' in answer && answer.json?.private === true) return undefined
+  if (answer.status === 200 && json?.private === true) return undefined
+  if (answer.limitedUntil) return `${limitText(answer.limitedUntil)}: nothing is pushed to ${remote.owner}/${remote.repo} until it can check that the repository is private`
   return `Could not check that ${remote.owner}/${remote.repo} is private (GitHub answered ${answer.status || 'nothing'}); nothing is pushed until it can`
 }
 
-export async function githubGet(url: string) {
-  const response = await fetch(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'ultimate-collab' }, signal: AbortSignal.timeout(15_000) })
-  return { status: response.status, ...(response.ok ? { json: (await response.json()) as { private?: boolean } } : {}) }
+/** `get` that keeps each good answer (200 or 404) for `ttlMs`, and gives the last good one when a call fails. */
+export function cachedGet(get: GithubGet, ttlMs: number): GithubGet {
+  const kept = new Map<string, { at: number; answer: GithubAnswer }>()
+  return async (url) => {
+    const last = kept.get(url)
+    if (last && Date.now() - last.at < ttlMs) return last.answer
+    const answer: GithubAnswer = await get(url).catch(() => ({ status: 0 }))
+    if (good(answer)) kept.set(url, { at: Date.now(), answer })
+    return good(answer) || !last ? answer : last.answer
+  }
 }
 
-export async function githubSigningKeys(login: string): Promise<string[]> {
-  const answer = await githubGet(`https://api.github.com/users/${encodeURIComponent(login)}/ssh_signing_keys`)
-  if (answer.status !== 200) throw new Error(`GitHub answered ${answer.status}`)
-  return ((answer.json ?? []) as unknown as { key?: string }[]).flatMap((k) => (typeof k.key === 'string' ? [k.key] : []))
+let token: string | undefined
+const ghToken = async () =>
+  (token ??= await new Promise<string | undefined>((resolve) =>
+    execFile('gh', ['auth', 'token'], { timeout: 10_000 }, (error, stdout) => resolve(error ? undefined : stdout.trim() || undefined)),
+  ))
+
+/** GitHub's REST API with the `gh` login's token, uncached: a push checks the repository's visibility right before it. */
+export async function githubFresh(url: string): Promise<GithubAnswer> {
+  const auth = await ghToken()
+  const response = await fetch(url, {
+    headers: { accept: 'application/vnd.github+json', 'user-agent': 'ultimate-collab', ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
+    signal: AbortSignal.timeout(15_000),
+  })
+  const limited = (response.status === 403 || response.status === 429) && response.headers.get('x-ratelimit-remaining') === '0'
+  return {
+    status: response.status,
+    ...(response.ok ? { json: await response.json() } : {}),
+    ...(limited ? { limitedUntil: Number(response.headers.get('x-ratelimit-reset')) * 1000 } : {}),
+  }
+}
+
+/** `githubFresh` with each good answer kept for an hour, for the ticks. */
+export const githubGet = cachedGet(githubFresh, 60 * 60_000)
+
+export async function githubSigningKeys(login: string, get: GithubGet = githubGet): Promise<string[]> {
+  const answer = await get(`https://api.github.com/users/${encodeURIComponent(login)}/ssh_signing_keys`)
+  if (answer.limitedUntil) throw new Error(limitText(answer.limitedUntil))
+  if (answer.status !== 200) throw new Error(`GitHub answered ${answer.status || 'nothing'}`)
+  return ((answer.json ?? []) as { key?: string }[]).flatMap((k) => (typeof k.key === 'string' ? [k.key] : []))
 }
 
 export const FOUNDERS_FILE = FOUNDERS
