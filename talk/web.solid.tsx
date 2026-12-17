@@ -11,9 +11,13 @@ import {
   ROOT,
   useConversation,
   useConversationId,
+  useConversationSummary,
+  useSystem,
 } from '@/sdk/solid'
 import { openAudio } from './audio.ts'
 import type { Audio } from './audio.ts'
+import { pickAnswer } from './answer.ts'
+import { buildContext } from './context.ts'
 import { startLive } from './live.ts'
 import type { Phase, Socket } from './live.ts'
 import { SummaryAction, TokenAction } from './refs.ts'
@@ -28,25 +32,19 @@ const LABEL: Record<Phase, string> = {
 const toolbarButton =
   'flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 font-mono text-[0.7188rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
 
-type Entry = ReturnType<ReturnType<typeof useConversation>>['entries'][number]
-const finalAnswer = (entry: Entry) => {
-  const message = entry.model?.[0]
-  if (entry.kind !== 'pi.assistant' || message?.role !== 'assistant') return undefined
-  const parts = message.content as { type: string; text?: string }[]
-  if (parts.some((part) => part.type === 'toolCall')) return undefined
-  return parts.map((part) => part.text ?? '').join('').trim() || undefined
-}
 
 function Talk() {
 
   const conversation = useConversation()
   const shown = useConversationId()
+  const system = useSystem()
+  const summary = useConversationSummary(() => conversation().id)
   const [phase, setPhase] = createSignal<Phase>()
   const [halfDuplex, setHalfDuplex] = createSignal(localStorage.getItem('talk.halfDuplex') === '1')
   let session: ReturnType<typeof startLive> | undefined
   let audio: Audio | undefined
   let lock: WakeLockSentinel | undefined
-  let asked: { id: number; after: number } | undefined
+  let asked: { id: number; after: number; ran?: boolean } | undefined
 
   const stop = () => {
     session?.end()
@@ -85,6 +83,14 @@ function Talk() {
           const { digest, digestCount, jots, projects, ...status } = await api.action(SummaryAction, null, { conversationId: ROOT })
           return status
         },
+        context: () => {
+          const { id, entries } = conversation()
+          return buildContext({
+            project: system()?.project.name,
+            conversation: id === undefined ? undefined : { id, title: summary()?.title ?? summary()?.label },
+            entries,
+          })
+        },
         phase: (next) => (next === 'ended' ? stop() : setPhase(next)),
         fail,
       })
@@ -97,16 +103,18 @@ function Talk() {
   createEffect(
     () => [conversation().busy, conversation().entries, conversation().id] as const,
     ([busy, entries, id]) => {
-      if (!asked || busy || id !== asked.id) return
+      if (!asked || id !== asked.id) return
+      if (busy) {
+        asked.ran = true
+        return
+      }
       const mark = asked.after
-      const answer = entries
-        .filter((entry) => entry.id > mark)
-        .map((entry) => ({ entry, text: finalAnswer(entry) }))
-        .filter((item) => item.text)
-        .at(-1)
+      // The run ended once it was seen busy, or once an assistant entry follows the request.
+      const ended = asked.ran || entries.some((entry) => entry.id > mark && entry.kind === 'pi.assistant')
+      const answer = pickAnswer(entries, mark, ended)
       if (!answer) return
       asked = undefined
-      session?.answered(answer.text!)
+      session?.answered(answer)
     },
   )
 

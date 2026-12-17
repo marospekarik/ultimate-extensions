@@ -5,6 +5,12 @@ and answers simple questions itself; status across projects comes from `get_stat
 summary). Only real work or a complex question goes to the shown conversation, as a normal typed message, and Gemini
 speaks a short form of @ultimate's final answer.
 
+- **Context:** at the start Gemini gets the project, the shown conversation, its last 6 turns (tool calls left out, each
+  cut to 400 characters) and the open question cards. `get_context` reads them again. Questions about the project go to
+  @ultimate, never to Gemini's general knowledge.
+- **Answers:** an answer that ends with a question card counts, and Gemini says that a card waits. When a run ends with
+  no final text, Gemini gets the last text, or "Ultimate finished.".
+
 - **Key:** `GEMINI_API_KEY` in ⌘K → Secrets (the free tier works; Google may train on the audio). The server makes a
   one-use ephemeral token locked to the setup, so the key never reaches the page.
 - **Talk button** in the composer toolbar: tap to start, tap again to end. The screen stays on (Wake Lock).
