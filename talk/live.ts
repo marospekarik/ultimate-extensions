@@ -1,4 +1,4 @@
-import { ASK_TOOL, STATUS_TOOL } from './setup.ts'
+import { ASK_TOOL, CONTEXT_TOOL, STATUS_TOOL } from './setup.ts'
 
 export const WS =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token='
@@ -25,6 +25,8 @@ export type Hooks = {
   ask(request: string): void
   /** The cross-project summary, read only. */
   status(): Promise<unknown>
+  /** The shown project and conversation as plain text: sent once at start and on get_context. */
+  context(): string
   phase(phase: Phase): void
   /** Ends the session with a message for the user. */
   fail(message: string): void
@@ -60,6 +62,7 @@ export function startLive(
   let handle: string | undefined
   let done = false
   let waiting = false
+  let briefed = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const decoder = new TextDecoder()
 
@@ -93,7 +96,13 @@ export function startLive(
   }
 
   function receive(message: Record<string, any>) {
-    if (message.setupComplete) hooks.phase(waiting ? 'sent' : 'listening')
+    if (message.setupComplete) {
+      // A resumed session keeps its history, so the context goes once.
+      if (!briefed)
+        send({ clientContent: { turns: [{ role: 'user', parts: [{ text: `CONTEXT:\n${hooks.context()}` }] }], turnComplete: false } })
+      briefed = true
+      hooks.phase(waiting ? 'sent' : 'listening')
+    }
     if (message.sessionResumptionUpdate?.newHandle) handle = message.sessionResumptionUpdate.newHandle
     if (message.goAway) {
       const old = socket
@@ -108,6 +117,11 @@ export function startLive(
           (result) => send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name, response: { result } }] } }),
           (error: Error) => end(`Status failed: ${error.message}`),
         )
+        continue
+      }
+      if (call.name === CONTEXT_TOOL) {
+        touch()
+        send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name, response: { result: hooks.context() } }] } })
         continue
       }
       if (call.name !== ASK_TOOL) continue
