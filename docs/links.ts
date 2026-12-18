@@ -1,4 +1,4 @@
-import { ARCHIVE, imageType, REPORTS } from "./limits.ts";
+import { ARCHIVE, downloadType, imageType, REPORTS } from "./limits.ts";
 const TLDS =
   "dk|com|org|net|io|dev|app|eu|se|no|de|uk|co|fi|nl|fr|es|it|ch|at|info|biz|gov|edu|ai";
 
@@ -10,7 +10,7 @@ export function docPath(href: string, from?: string) {
   )
     return undefined;
   const target = href.split("#")[0].split("?")[0];
-  if (!/\.(md|pdf)$/i.test(target)) return undefined;
+  if (!/\.(md|pdf)$/i.test(target) && !downloadType(target)) return undefined;
   const base =
     target.startsWith("/") || !from ? [] : from.split("/").slice(0, -1);
   const parts: string[] = [];

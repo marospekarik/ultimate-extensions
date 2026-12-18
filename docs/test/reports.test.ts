@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { hashOf } from "../doc.ts";
-import { history, readReport, reports, version, writeReport } from "../reports.ts";
+import {
+  history,
+  readReport,
+  reportDownload,
+  reports,
+  version,
+  writeReport,
+} from "../reports.ts";
 
 async function homes() {
   const userHome = await mkdtemp(join(tmpdir(), "docs-reports-"));
@@ -112,4 +119,18 @@ test("an autosave refuses a file an agent changed", async () => {
     writeReport(host, path, "# Mine\n", hashOf("# Old\n"), "one"),
     /changed since you opened it/,
   );
+});
+
+test("a zip in a report's folder lists as a download, and only inside the folder", async () => {
+  const host = await homes();
+  const dir = join(host.userHome, ".ultimate", "reports", "hub-1");
+  await writeFile(join(dir, "2026-12-04-cv.md"), "# CV\n");
+  await writeFile(join(dir, "2026-12-04-cv", "bundle.zip"), "PK");
+  await writeFile(join(dir, "2026-12-04-cv", "run.sh"), "echo");
+  const [report] = (await reports(host)).reports;
+  assert.deepEqual(report?.nested, [".reports/2026-12-04-cv/letter.md"]);
+  assert.deepEqual(report?.downloads, [".reports/2026-12-04-cv/bundle.zip"]);
+  assert.ok(await reportDownload(host, ".reports/2026-12-04-cv/bundle.zip"));
+  await assert.rejects(reportDownload(host, ".reports/../secret.zip"), /Not a report download/);
+  await assert.rejects(reportDownload(host, ".reports/2026-12-04-cv/run.sh"), /Not a download/);
 });

@@ -47,6 +47,8 @@ export type Report = {
   expires?: number;
   /** The `.md` and `.pdf` files in the report's own folder, one level deep, sorted by name. */
   nested?: string[];
+  /** The downloadable files (zip, CSV, office files…) in the report's own folder, one level deep, sorted by name. */
+  downloads?: string[];
 };
 
 /** No arguments → every git-tracked Markdown file the viewer may show, as repo-relative paths, sorted. */

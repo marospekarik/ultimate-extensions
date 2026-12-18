@@ -30,6 +30,7 @@ import {
   useNow,
   writingAs,
 } from "@/sdk/solid";
+import { download } from "./download.web.ts";
 import { DAY } from "./limits.ts";
 import { SearchAction } from "./refs.ts";
 import type { Dates, Report, SearchHit } from "./refs.ts";
@@ -337,6 +338,19 @@ export function Reports(props: {
                     onSelect={props.onSelect}
                     path={path()}
                     selected={path() === props.selected}
+                  />
+                )}
+              </For>
+              <For each={report().downloads} keyed={(path) => path}>
+                {(path) => (
+                  <FileButton
+                    depth={1}
+                    detail="download"
+                    label={path().split("/").pop()!}
+                    onSelect={(path) => void download(path)}
+                    path={path()}
+                    selected={false}
+                    tooltip={`Download ${path()}`}
                   />
                 )}
               </For>

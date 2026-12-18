@@ -15,6 +15,7 @@ import { hashOf, parsed } from "./doc.ts";
 import {
   ARCHIVE,
   DAY,
+  downloadType,
   HISTORY,
   isNested,
   isPdf,
@@ -40,7 +41,11 @@ const reportName = (name: string) =>
 
 const realDir = (host: Homes) => realpath(reportsDir(host)).catch(absent);
 
-async function reportFiles(dir: string) {
+const ownName = (name: string) =>
+  reportName(name) ||
+  (downloadType(name) !== undefined && !name.startsWith(".") && !/[/\\]/.test(name));
+
+async function reportFiles(dir: string, accept = reportName) {
   const items = await readdir(dir, { withFileTypes: true }).catch(
     (error: unknown) => {
       absent(error);
@@ -49,7 +54,7 @@ async function reportFiles(dir: string) {
   );
   const files = [];
   for (const item of items) {
-    if (!item.isFile() || !reportName(item.name)) continue;
+    if (!item.isFile() || !accept(item.name)) continue;
     const stat = await lstat(join(dir, item.name)).catch(absent);
     if (stat?.isFile())
       files.push({ name: item.name, size: stat.size, modified: stat.mtimeMs });
@@ -66,17 +71,23 @@ export async function reports(
   const fresh = await Promise.all(
     (await reportFiles(dir)).map(async (file) => {
       const own = /\.md$/i.test(file.name)
-        ? await reportFiles(join(dir, file.name.replace(/\.md$/i, "")))
+        ? await reportFiles(
+            join(dir, file.name.replace(/\.md$/i, "")),
+            ownName,
+          )
         : [];
+      const inFolder = (names: typeof own) =>
+        names
+          .map(({ name }) => `${REPORTS}${file.name.replace(/\.md$/i, "")}/${name}`)
+          .toSorted();
       return {
         path: `${REPORTS}${file.name}`,
         size: file.size,
         modified: file.modified,
         archived: false,
         expires: file.modified + KEEP_DAYS * DAY,
-        nested: own
-          .map(({ name }) => `${REPORTS}${file.name.replace(/\.md$/i, "")}/${name}`)
-          .toSorted(),
+        nested: inFolder(own.filter(({ name }) => reportName(name))),
+        downloads: inFolder(own.filter(({ name }) => !reportName(name))),
       };
     }),
   );
@@ -120,6 +131,11 @@ async function nestedFile(host: Homes, path: string, kind: string) {
 
 export const reportImage = (host: Homes, path: string) =>
   nestedFile(host, path, "image");
+
+export async function reportDownload(host: Homes, path: string) {
+  if (!downloadType(path)) throw new Error(`Not a download: ${path}`);
+  return nestedFile(host, path, "download");
+}
 
 export async function nestedReport(host: Homes, path: string) {
   if (!reportName(path.split("/").pop()!))

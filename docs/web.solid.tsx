@@ -220,7 +220,7 @@ function DocLink() {
 const absoluteLinks = (body: string, from: string) =>
   body
     .replace(
-      /\]\(([^)\s]+?\.(?:md|pdf))((?:#[^)\s]*)?)\)/gi,
+      /\]\(([^)\s]+?\.(?:md|pdf|zip|gz|tgz|tar|csv|json|txt|docx|xlsx|pptx|odt|ods))((?:#[^)\s]*)?)\)/gi,
       (match, target: string, hash: string) => {
         const path = docPath(target, from);
         return path ? `](/${path}${hash})` : match;

@@ -1,6 +1,8 @@
 /** @jsxImportSource @solidjs/web */
 import { Show } from "solid-js";
 import type { LinkRenderer } from "@/sdk/solid";
+import { download } from "./download.web.ts";
+import { downloadType } from "./limits.ts";
 import { docPath } from "./links.ts";
 import { docUrl, openDoc } from "./nav.ts";
 
@@ -14,9 +16,14 @@ export const Link: LinkRenderer = (props) => {
           href={docUrl(found(), hash()).search + (hash() ? `#${hash()}` : "")}
           onClick={(event) => {
             event.preventDefault();
-            openDoc(found(), hash());
+            if (downloadType(found())) void download(found());
+            else openDoc(found(), hash());
           }}
-          title={`Open ${found()}${hash() ? `#${hash()}` : ""} in Docs`}
+          title={
+            downloadType(found())
+              ? `Download ${found()}`
+              : `Open ${found()}${hash() ? `#${hash()}` : ""} in Docs`
+          }
         >
           {props.children}
         </a>
