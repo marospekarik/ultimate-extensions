@@ -1,6 +1,6 @@
 name: Release extension
 
-# Push a tag <id>/vX.Y.Z to publish the extension in folder <id>/.
+# Push a tag <id>/vX.Y.Z to publish the extension in the folder named <id> (<id>/, extensions/<id>/ or .ultimate/extensions/<id>/).
 on:
   push:
     tags:
@@ -23,12 +23,21 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           id="${tag%%/v*}"
           version="${tag##*/v}"
-          if [ ! -d "$id" ]; then echo "No folder $id/"; exit 1; fi
-          manifest_id="$(jq -r .id "$id/ultimate.json")"
-          manifest_version="$(jq -r .version "$id/ultimate.json")"
-          name="$(jq -r .name "$id/ultimate.json")"
-          if [ "$manifest_id" != "$id" ]; then echo "ultimate.json id $manifest_id is not $id"; exit 1; fi
-          if [ "$manifest_version" != "$version" ]; then echo "ultimate.json version $manifest_version is not $version"; exit 1; fi
+          # The same rule as the crawler: exactly one folder <id> with server.ts or web.solid.tsx,
+          # at <id>/, extensions/<id>/ or any .ultimate/extensions/<id>/.
+          dirs=$(git ls-files | grep -E "^(|extensions/|(.+/)?\.ultimate/extensions/)$id/(server\.ts|web\.solid\.tsx)$" | sed -E 's,/[^/]+$,,' | sort -u)
+          count=$(printf '%s' "$dirs" | grep -c . || true)
+          if [ "$count" != 1 ]; then echo "Need exactly one folder $id/ with server.ts or web.solid.tsx. Found $count: $dirs"; exit 1; fi
+          dir="$dirs"
+          name="$id"
+          if [ -f "$dir/ultimate.json" ]; then
+            manifest_id="$(jq -r .id "$dir/ultimate.json")"
+            manifest_version="$(jq -r .version "$dir/ultimate.json")"
+            name="$(jq -r .name "$dir/ultimate.json")"
+            if [ "$manifest_id" != "$id" ]; then echo "ultimate.json id $manifest_id is not $id"; exit 1; fi
+            if [ "$manifest_version" != "$version" ]; then echo "ultimate.json version $manifest_version is not $version"; exit 1; fi
+          fi
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "name=$name" >> "$GITHUB_OUTPUT"
@@ -37,7 +46,7 @@ jobs:
         run: |
           tar -czf "${{ steps.meta.outputs.id }}-${{ steps.meta.outputs.version }}.tar.gz" \
             --exclude=node_modules --exclude=.git --exclude='*.log' \
-            "${{ steps.meta.outputs.id }}"
+            -C "$(dirname "${{ steps.meta.outputs.dir }}")" "${{ steps.meta.outputs.id }}"
 
       # Lets the catalogue show that this archive came from this workflow.
       - name: Attest the archive
