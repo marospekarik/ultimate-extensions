@@ -462,6 +462,11 @@ function Detail(props: {
             {(offer) => <span class="text-muted-foreground"> · {offer().tag} · sha256 {offer().sha256.slice(0, 12)}…</span>}
           </Show>
         </p>
+        <Show when={entry().folder}>
+          <p class="mt-1 text-[11.5px] text-muted-foreground/70">
+            Another repo listed "{entry().folder}" first. Both install into ~/.ultimate/extensions/{entry().folder}/, so only one can be installed.
+          </p>
+        </Show>
       </Section>
       <ConsentDialog busy={busy() !== null} onAnswer={answer} open={consent() !== null} />
       <TrustDialog

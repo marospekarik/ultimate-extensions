@@ -22,6 +22,7 @@ import {
   readCompat,
   levelOf,
   lockPath,
+  lockFolder,
   lockText,
   owns,
   readLock,
@@ -292,8 +293,9 @@ async function put(ctx: Ctx, entry: CatalogueEntry, version: CatalogueVersion, p
   const local = isLocal(cache.source)
   const path = lockPath(ctx.host.userHome)
   const lock = readLock(path)
-  const target = join(extensionsDir(ctx), entry.id)
-  checkTarget(entry.id, builtIns(ctx), lock, existsSync(target))
+  // Ultimate loads an extension only from a folder with its own name, so a clash (`<owner>-<id>`) installs into `<id>/`.
+  const target = join(extensionsDir(ctx), archiveFolder(entry))
+  checkTarget(entry.id, builtIns(ctx), lock, existsSync(target), archiveFolder(entry))
   if (installing && owns(lock, entry.id) && existsSync(target)) throw new Error(`${entry.id} is already installed.`)
   const unpacked = await fetchAndUnpack(ctx, entry, version, local)
   const old = join(unpacked.work, 'old')
@@ -313,6 +315,7 @@ async function put(ctx: Ctx, entry: CatalogueEntry, version: CatalogueVersion, p
       tag: version.tag,
       installedAt: new Date().toISOString(),
       pinned: previous?.pinned ?? false,
+      ...(entry.folder ? { folder: entry.folder } : {}),
     }
     await writeFile(`${path}.tmp`, lockText(lock))
     await rename(`${path}.tmp`, path)
@@ -439,7 +442,7 @@ export const actions = {
       const path = lockPath(ctx.host.userHome)
       const lock = readLock(path)
       if (!owns(lock, id)) throw new Error(`${id} was not installed by the marketplace.`)
-      await rm(join(extensionsDir(ctx), id), { recursive: true, force: true })
+      await rm(join(extensionsDir(ctx), lockFolder(lock, id)), { recursive: true, force: true })
       delete lock.extensions[id]
       await writeFile(`${path}.tmp`, lockText(lock))
       await rename(`${path}.tmp`, path)

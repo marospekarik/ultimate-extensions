@@ -85,6 +85,8 @@ export type LockEntry = {
   tag: string
   installedAt: string
   pinned: boolean
+  /** The folder in ~/.ultimate/extensions when it differs from the lock key (a later id clash, `<owner>-<id>`). */
+  folder?: string
 }
 export type Lock = { version: 1; extensions: Record<string, LockEntry> }
 
@@ -193,12 +195,23 @@ export function checkSha(bytes: Uint8Array, expected: string) {
 
 export const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-z][a-z0-9-]{1,39}$/.test(id)
 
-/** Refuse built-in names and folders the lock does not own. `folderExists` is read from disk by the caller. */
-export function checkTarget(id: string, builtIns: ReadonlySet<string>, lock: Lock, folderExists: boolean) {
-  if (!validId(id)) throw new Error(`"${String(id)}" is not a valid extension id.`)
-  if (builtIns.has(id)) throw new Error(`"${id}" is a built-in Ultimate extension and cannot be replaced.`)
-  if (folderExists && !owns(lock, id))
-    throw new Error(`~/.ultimate/extensions/${id} already exists and was not installed by the marketplace. Move it away first.`)
+/** The folder a lock entry lives in. */
+export const lockFolder = (lock: Lock, id: string) => lock.extensions[id]?.folder ?? id
+
+/** The lock key that owns a folder, or null. */
+export const ownerOfFolder = (lock: Lock, folder: string) =>
+  Object.keys(lock.extensions).find((key) => lockFolder(lock, key) === folder) ?? null
+
+/** Refuse built-in names and folders that another entry or a person owns. `folderExists` is read from disk by the caller.
+ * `id` is the catalogue id (the lock key); `folder` is where it installs (Ultimate loads an extension only from a folder with its own name). */
+export function checkTarget(id: string, builtIns: ReadonlySet<string>, lock: Lock, folderExists: boolean, folder = id) {
+  if (!validId(id) || !validId(folder)) throw new Error(`"${String(id)}" is not a valid extension id.`)
+  if (builtIns.has(folder)) throw new Error(`"${folder}" is a built-in Ultimate extension and cannot be replaced.`)
+  const holder = ownerOfFolder(lock, folder)
+  if (holder && holder !== id)
+    throw new Error(`~/.ultimate/extensions/${folder} holds ${holder}, another extension with the same name. Uninstall it first.`)
+  if (folderExists && !holder)
+    throw new Error(`~/.ultimate/extensions/${folder} already exists and was not installed by the marketplace. Move it away first.`)
 }
 
 /** Archive entry names and kinds (the first letter of tar's mode column). Throws on anything unsafe. */

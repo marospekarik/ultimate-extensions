@@ -16,6 +16,7 @@ import {
   checkManifest,
   checkSha,
   checkTarget,
+  lockFolder,
   chooseVersion,
   levelOf,
   lockText,
@@ -191,4 +192,16 @@ test('other authors: a clash installs the archive folder under its catalogue id;
   checkManifest('', 'hello', '1.0.0', true)
   assert.throws(() => checkManifest('', 'hello', '1.0.0'), /missing/)
   checkManifest('{"id":"hello","version":"1.0.0"}', 'hello', '1.0.0', true)
+})
+
+test('a clash installs into its own folder name, and only one of two same-named extensions at a time', () => {
+  const none = new Set<string>()
+  const lock = { version: 1 as const, extensions: { hello: { version: '1.0.0', sha256: 'x', source: 'ann/exts', tag: 'hello/v1.0.0', installedAt: '', pinned: false } } }
+  assert.throws(() => checkTarget('bob-hello', none, lock, true, 'hello'), /holds hello, another extension with the same name/)
+  checkTarget('hello', none, lock, true)
+  const bobs = { version: 1 as const, extensions: { 'bob-hello': { ...lock.extensions.hello, source: 'bob/dotfiles', folder: 'hello' } } }
+  checkTarget('bob-hello', none, bobs, true, 'hello')
+  assert.throws(() => checkTarget('hello', none, bobs, true), /holds bob-hello/)
+  assert.equal(lockFolder(bobs, 'bob-hello'), 'hello')
+  assert.throws(() => checkTarget('bob-agent', new Set(['agent']), { version: 1, extensions: {} }, false, 'agent'), /built-in/)
 })
