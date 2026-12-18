@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { defineExtension } from '@earendil-works/pi-durable'
 import {
   checkArchiveEntries,
+  archiveFolder,
   checkManifest,
   checkSha,
   checkTarget,
@@ -259,12 +260,14 @@ async function fetchAndUnpack(ctx: Ctx, entry: CatalogueEntry, version: Catalogu
     const names = (await run('tar', ['-tzf', archive], options)).stdout.split('\n').filter(Boolean)
     const kinds = (await run('tar', ['-tvzf', archive], options)).stdout.split('\n').filter(Boolean)
     if (names.length !== kinds.length) throw new Error('The archive has an odd file name.')
-    checkArchiveEntries(entry.id, names.map((name, i) => ({ name, type: kinds[i]![0]! })))
+    // The archive holds the author's folder name; a later id clash installs it under the catalogue id (`<owner>-<id>`).
+    const folder = archiveFolder(entry)
+    checkArchiveEntries(folder, names.map((name, i) => ({ name, type: kinds[i]![0]! })))
     const out = join(work, 'out')
     await mkdir(out)
     await run('tar', ['-xzf', archive, '-C', out, '--no-same-owner', '--no-same-permissions'], options)
     // A second look at what is on disk: only the one folder, and no link anywhere in it.
-    if ((await readdir(out)).join() !== entry.id) throw new Error(`The archive must hold only the folder ${entry.id}/.`)
+    if ((await readdir(out)).join() !== folder) throw new Error(`The archive must hold only the folder ${folder}/.`)
     const walk = async (dir: string) => {
       for (const name of await readdir(dir)) {
         const path = join(dir, name)
@@ -274,10 +277,10 @@ async function fetchAndUnpack(ctx: Ctx, entry: CatalogueEntry, version: Catalogu
         else if (!info.isFile()) throw new Error(`The archive holds a special file: ${name}`)
       }
     }
-    await walk(join(out, entry.id))
-    const manifest = await readFile(join(out, entry.id, 'ultimate.json'), 'utf8').catch(() => '')
-    checkManifest(manifest, entry.id, version.version)
-    return { work, folder: join(out, entry.id), sha }
+    await walk(join(out, folder))
+    const manifest = await readFile(join(out, folder, 'ultimate.json'), 'utf8').catch(() => '')
+    checkManifest(manifest, folder, version.version, entry.inferred === true)
+    return { work, folder: join(out, folder), sha }
   } catch (error) {
     await rm(work, { recursive: true, force: true })
     throw error

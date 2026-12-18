@@ -11,6 +11,7 @@ import {
   readCountSetting,
   writeCountSetting,
   compatSource,
+  archiveFolder,
   checkArchiveEntries,
   checkManifest,
   checkSha,
@@ -182,4 +183,12 @@ test('the count setting write keeps other keys', () => {
   writeCountSetting(path, false)
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { theme: 'dark', marketplace: { catalogue: 'c', countInstalls: false } })
   assert.equal(readCountSetting(path), false)
+})
+
+test('other authors: a clash installs the archive folder under its catalogue id; an inferred entry has no manifest', () => {
+  assert.equal(archiveFolder({ id: 'bob-hello', folder: 'hello' }), 'hello')
+  assert.equal(archiveFolder({ id: 'hello' }), 'hello')
+  checkManifest('', 'hello', '1.0.0', true)
+  assert.throws(() => checkManifest('', 'hello', '1.0.0'), /missing/)
+  checkManifest('{"id":"hello","version":"1.0.0"}', 'hello', '1.0.0', true)
 })

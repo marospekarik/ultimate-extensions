@@ -432,7 +432,7 @@ function Detail(props: {
 
       <Section title="Permissions">
         <Show
-          fallback={<p class="font-mono text-[11.5px] text-muted-foreground/70">None declared.</p>}
+          fallback={<p class="font-mono text-[11.5px] text-muted-foreground/70">{entry().inferred ? 'None detected.' : 'None declared.'}</p>}
           when={entry().permissions?.length}
         >
           <ul class="space-y-1 text-[12.5px]">
@@ -445,7 +445,11 @@ function Detail(props: {
               )}
             </For>
           </ul>
-          <p class="mt-1 text-[11.5px] text-muted-foreground/70">Declared by the author. Ultimate does not enforce them.</p>
+          <p class="mt-1 text-[11.5px] text-muted-foreground/70">
+            {entry().inferred
+              ? 'Detected from the code. The author declared none, and a scan can miss some. Ultimate does not enforce them.'
+              : 'Declared by the author. Ultimate does not enforce them.'}
+          </p>
         </Show>
       </Section>
 

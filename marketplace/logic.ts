@@ -21,6 +21,10 @@ export type CatalogueEntry = {
   author: { login: string; url?: string }
   repo: string
   path?: string
+  /** The folder name inside the archive when it differs from `id` (a later id clash lists as `<owner>-<id>`). */
+  folder?: string
+  /** The repo has no ultimate.json: the registry inferred the manifest, and the permissions are detected from the code. */
+  inferred?: boolean
   license?: string
   requires?: string[]
   permissions?: string[]
@@ -211,8 +215,13 @@ export function checkArchiveEntries(id: string, entries: { name: string; type: s
   }
 }
 
-/** The manifest of an unpacked folder must name the id and version the catalogue promised. */
-export function checkManifest(text: string, id: string, version: string) {
+/** The folder name inside an entry's archive. */
+export const archiveFolder = (entry: Pick<CatalogueEntry, 'id' | 'folder'>) => entry.folder ?? entry.id
+
+/** The manifest of an unpacked folder must name the id and version the catalogue promised. `id` is the archive folder.
+ * A missing manifest is fine only when the catalogue says the registry inferred it. */
+export function checkManifest(text: string, id: string, version: string, inferred = false) {
+  if (!text && inferred) return
   let manifest: { id?: unknown; version?: unknown }
   try {
     manifest = JSON.parse(text)

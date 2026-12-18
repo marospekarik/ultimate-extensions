@@ -7,6 +7,8 @@ The **Market** surface lists the catalogue with search, a category filter and th
 - **Uninstall** and **Pin** work only on extensions the marketplace installed, recorded in `~/.ultimate/extensions.lock.json`.
 - A **block list** (`blocked.json`, beside the catalogue) names extensions the registry took down. A blocked extension that you installed shows a red "Blocked" tag and a note with the reason, the date and a link to the report. The Market never deletes or turns off a blocked extension. You can uninstall it. The Market refuses to install or update a blocked extension.
 - Built-in names and folders you made by hand are never replaced.
+- Two authors can use the same id. The first keeps it. A later one is listed as `<owner>-<id>` and installs into `~/.ultimate/extensions/<owner>-<id>/`. The lock file and the install count use that name.
+- An extension without `ultimate.json` is fine: the registry infers it. Its permissions show as "Detected from the code", not "Declared".
 
 Listings are not reviewed. Extensions run with your full rights.
 
