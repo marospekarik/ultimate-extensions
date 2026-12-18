@@ -35,5 +35,24 @@ export const IMAGE_TYPES: Record<string, string> = {
   gif: "image/gif",
 };
 
+export const DOWNLOAD_TYPES: Record<string, string> = {
+  zip: "application/zip",
+  gz: "application/gzip",
+  tgz: "application/gzip",
+  tar: "application/x-tar",
+  csv: "text/csv",
+  json: "application/json",
+  txt: "text/plain",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  odt: "application/vnd.oasis.opendocument.text",
+  ods: "application/vnd.oasis.opendocument.spreadsheet",
+};
+
+/** The MIME type of a file Docs only downloads (a zip, a CSV, an office file), or undefined. */
+export const downloadType = (path: string) =>
+  DOWNLOAD_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()];
+
 export const imageType = (path: string) =>
   IMAGE_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()];

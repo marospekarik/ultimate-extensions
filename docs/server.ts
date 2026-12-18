@@ -9,6 +9,7 @@ import { hashOf, parsed } from "./doc.ts";
 import { renderPdf } from "./pdf.ts";
 import {
   DAY,
+  downloadType,
   imageType,
   isNested,
   isPdf,
@@ -33,6 +34,7 @@ import {
   nestedReport,
   promotedOf,
   readReport,
+  reportDownload,
   reportFile,
   reportImage,
   reports,
@@ -407,9 +409,9 @@ async function repoFile(host: Pick<Host, "projectRoot">, path: string) {
   return { file, stat };
 }
 
-async function trackedImage(host: Pick<Host, "projectRoot">, path: string) {
+async function trackedFile(host: Pick<Host, "projectRoot">, path: string) {
   if (path.split("/").some((part) => !part || part.startsWith(".")))
-    throw new Error(`Not an image the viewer shows: ${path}`);
+    throw new Error(`Not a file the viewer shows: ${path}`);
   const { stdout } = await runGit(host.projectRoot, [
     "ls-files",
     "-z",
@@ -417,7 +419,7 @@ async function trackedImage(host: Pick<Host, "projectRoot">, path: string) {
     `:(literal)${path}`,
   ]);
   if (stdout.split("\0").every((name) => name !== path))
-    throw new Error(`Not an image the viewer shows: ${path}`);
+    throw new Error(`Not a file the viewer shows: ${path}`);
   const root = await realpath(host.projectRoot);
   const file = join(root, path);
   const stat = await lstat(file).catch(missing);
@@ -426,21 +428,25 @@ async function trackedImage(host: Pick<Host, "projectRoot">, path: string) {
     (await realpath(file)) !== file ||
     !file.startsWith(root + sep)
   )
-    throw new Error(`No image ${path}`);
+    throw new Error(`No file ${path}`);
   return { file, stat };
 }
 
 async function fileBytes(host: Host, path: string) {
   const image = imageType(path) !== undefined;
-  if (!image && !isPdf(path)) throw new Error(`Not a PDF or image: ${path}`);
+  const download = downloadType(path) !== undefined;
+  if (!image && !download && !isPdf(path))
+    throw new Error(`Not a PDF, image or download: ${path}`);
   const found = path.startsWith(REPORTS)
     ? image
       ? await reportImage(host, path)
-      : isNested(path)
-        ? await nestedReport(host, path)
-        : await reportFile(host, path)
-    : image
-      ? await trackedImage(host, path)
+      : download
+        ? await reportDownload(host, path)
+        : isNested(path)
+          ? await nestedReport(host, path)
+          : await reportFile(host, path)
+    : image || download
+      ? await trackedFile(host, path)
       : await repoFile(host, path);
   if (!found) throw new Error(`No file ${path}`);
   if (found.stat.size > MAX_PDF_BYTES)
@@ -452,7 +458,7 @@ async function imageBytes(host: Host, path: string, modified: unknown) {
   if (imageType(path) === undefined) throw new Error(`Not an image: ${path}`);
   const found = path.startsWith(REPORTS)
     ? await reportImage(host, path)
-    : await trackedImage(host, path);
+    : await trackedFile(host, path);
   if (!found) throw new Error(`No image ${path}`);
   if (found.stat.size > MAX_PDF_BYTES)
     throw new Error(`${path} is over ${MAX_PDF_BYTES / 1024 / 1024} MB`);
