@@ -3,6 +3,7 @@ import { Check, CircleAlert, Clock, LogIn, Send, Users, X } from '@lucide/solid'
 import { createMemo, createSignal, For, mapArray, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
+import { Avatar as Photo } from '@/components/ui/avatar.solid.tsx'
 import { Button } from '@/components/ui/button.solid.tsx'
 import { Input, Textarea } from '@/components/ui/input.solid.tsx'
 import { CopyValue } from '@/components/ui/copy-value.solid.tsx'
@@ -57,17 +58,14 @@ function Line(props: { icon: JSX.Element; children: JSX.Element; class?: string 
   )
 }
 
-const initials = (name: string) => name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('')
-
 /** A round GitHub photo, or the person's initials when there is none. */
 function Avatar(props: { name: string; avatar?: string; size?: 'sm' | 'md'; dim?: boolean }) {
-  const size = () => (props.size === 'md' ? 'size-7 text-[0.6875rem]' : 'size-5 text-[0.5625rem]')
   return (
-    <span class={`inline-grid shrink-0 place-items-center overflow-hidden rounded-full bg-brand/20 font-semibold text-brand ring-1 ring-background ${size()} ${props.dim ? 'opacity-40 grayscale' : ''}`} title={props.name} data-circle-avatar={props.name}>
-      <Show when={props.avatar} fallback={initials(props.name)}>
-        {(src) => <img alt="" class="size-full object-cover" src={src()} />}
-      </Show>
-    </span>
+    <Photo
+      class={`ring-1 ring-background ${props.size === 'md' ? 'size-7 text-[0.6875rem]' : 'size-5 text-[0.5625rem]'} ${props.dim ? 'opacity-40 grayscale' : ''}`}
+      name={props.name}
+      src={props.avatar}
+    />
   )
 }
 
@@ -285,6 +283,7 @@ function useInboxItems() {
         conversation: undefined as ConversationId | undefined,
         tag: 'circle',
         title: `${cap(c.from)} asks the circle: ${c.body.questions[0]?.text ?? c.body.text.split('\n')[0] ?? ''}`,
+        person: { name: c.from, ...(view.data()?.members.find((m) => m.name === c.from)?.avatar ? { avatar: view.data()!.members.find((m) => m.name === c.from)!.avatar } : {}) },
         gist: `${c.body.project} · ${c.body.brief.replace(/[#*_`>-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140)}`,
         pane,
       }
