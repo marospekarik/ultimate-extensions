@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { Check, CircleAlert, Clock, LogIn, Send, Users, X } from '@lucide/solid'
+import { Check, CircleAlert, Clock, Copy, LogIn, Send, Share, Users, X } from '@lucide/solid'
 import { createMemo, createSignal, For, mapArray, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
@@ -10,7 +10,7 @@ import { CopyValue } from '@/components/ui/copy-value.solid.tsx'
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control.solid.tsx'
 import { ToolImage } from '@/components/ai/tool.solid.tsx'
 import { Markdown } from '@/components/markdown/markdown.solid.tsx'
-import { actionRef, api, defineWebExtension, errorMessage, keepLast, provide, ROOT, useAction, useEvents, useUiState, writingAs } from '@/sdk/solid'
+import { actionRef, api, defineWebExtension, errorMessage, keepLast, provide, ROOT, useAction, useCopy, useEvents, useUiState, writingAs } from '@/sdk/solid'
 import type { SolidEntryProps } from '@/sdk/solid'
 import { MessageExtras, MessageQuestions, OptionMarks, Body, answered, cardKey, cardOf, CARDS_KEY } from '@/../../extensions/messages/ui.solid.tsx'
 import type { CardState, OptionMark } from '@/../../extensions/messages/ui.solid.tsx'
@@ -436,14 +436,34 @@ function CircleSettings() {
             </Button>
           </div>
           <Show when={invited()}>
-            <p class="text-muted-foreground">@{invited()} may sign in. Send him the circle extension and this code:</p>
+            <p class="text-muted-foreground">Send @{invited()} the circle extension and this code.</p>
           </Show>
-          <div class="rounded-md border border-border/60 px-2 py-1.5 font-mono text-[0.6875rem]"><CopyValue field="Invite code" value={v()!.invite!} /></div>
+          <InviteCode code={v()!.invite!} />
         </div>
       </Show>
       <For each={v()?.setup ?? []}>{(line) => <p class="flex items-center gap-1.5 text-amber-600"><CircleAlert class="size-3.5" /> {line}</p>}</For>
       <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
     </div>
+  )
+}
+
+function InviteCode(props: { code: string }) {
+  const { copied, copy } = useCopy()
+  const share = () => navigator.share({ title: 'Circle invite code', text: props.code }).catch((error: unknown) => {
+    if (!(error instanceof DOMException && error.name === 'AbortError')) throw error
+  })
+  return (
+    <>
+      <p class="rounded-md border border-border/60 bg-muted/40 px-2 py-1.5 font-mono text-[0.6875rem] break-all select-all" data-circle-invite-code>{props.code}</p>
+      <div class="flex gap-2">
+        <Button variant="outline" class="max-md:h-11" onClick={() => copy(props.code)}>
+          <Show when={copied()} fallback={<><Copy class="size-4" /> Copy code</>}><Check class="size-4 text-success" /> Copied</Show>
+        </Button>
+        <Show when={'share' in navigator}>
+          <Button variant="outline" class="max-md:h-11" onClick={share}><Share class="size-4" /> Share</Button>
+        </Show>
+      </div>
+    </>
   )
 }
 
