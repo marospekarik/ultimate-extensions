@@ -10,3 +10,6 @@ class_name = "Group"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Group"]
+
+[vars]
+CREATOR = "marospekarik"
