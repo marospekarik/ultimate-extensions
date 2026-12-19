@@ -34,6 +34,8 @@ const AnswerAction = actionRef<{ card: string; answers?: Answer[]; note?: string
 const CreateAction = actionRef<{ relay: string; group: string; clientId: string }, View>('circle', 'create')
 /** A person only: joins the circle an invite code names. */
 const JoinAction = actionRef<{ code: string }, View>('circle', 'join')
+/** A person only: this project uses a circle this machine is in already. */
+const AttachAction = actionRef<{ group: string }, View>('circle', 'attach')
 /** A person only: starts GitHub's device flow. */
 const SigninAction = actionRef<null, View>('circle', 'signin')
 /** A person only, the creator: lets a GitHub login sign in. */
@@ -326,6 +328,21 @@ function CircleSettings() {
   return (
     <div class="flex max-w-xl flex-col gap-4 text-[0.8125rem]" data-circle-settings>
       <Show when={v()?.stage === 'none'}>
+        <Show when={v()?.others?.length}>
+          <div class="flex flex-col gap-2" data-circle-attach>
+            <p class="font-medium">Use a circle you are in</p>
+            <p class="text-muted-foreground">{v()?.project} is in no circle yet. Its cards go only to the circle you pick.</p>
+            <div class="flex flex-wrap gap-2">
+              <For each={v()?.others ?? []}>
+                {(group) => (
+                  <Button variant="outline" class="max-md:h-11" onClick={() => act(() => api.action(AttachAction, { group }, { conversationId: ROOT }))} data-agent-confirm={`Sends this project's circle cards to ${group}`}>
+                    <Users class="size-3.5" /> {group}
+                  </Button>
+                )}
+              </For>
+            </div>
+          </div>
+        </Show>
         <div class="flex flex-col gap-2" data-circle-join>
           <p class="font-medium">Join a circle</p>
           <p class="text-muted-foreground">Paste the invite code a co-founder sent you. Then sign in with GitHub.</p>
@@ -381,6 +398,7 @@ function CircleSettings() {
       <Show when={v()?.stage === 'member' || (v()?.stage === 'waiting' && v()?.me === v()?.creator)}>
         <div class="flex flex-col gap-1" data-circle-members>
           <p class="font-medium">{v()?.group} · {v()?.members.length} {v()?.members.length === 1 ? 'member' : 'members'} {v()?.online ? '· live' : '· offline'}</p>
+          <p class="font-mono text-[0.6875rem] text-muted-foreground">Cards from {v()?.projects?.join(', ')}</p>
           <For each={v()?.members ?? []}>
             {(m: Person) => (
               <div class="flex items-center gap-2.5 py-1">
