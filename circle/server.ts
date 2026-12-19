@@ -138,7 +138,8 @@ export type View = {
   online: boolean
   fingerprint?: string
   members: Person[]
-  requests: (Person & { github: Github })[]
+  /** `newKey`: the person is a member already and asks to replace his key; approve only after he confirms it. */
+  requests: (Person & { github: Github; newKey?: true })[]
   incoming: (CardView & { mine?: Given })[]
   outgoing: { [messageId: string]: CardView & { rule: Rule } }
   refused: { id: string; why: string }[]
@@ -253,7 +254,7 @@ async function view(host: ExtensionHost): Promise<View> {
   const requests = setting.me === setting.creator
     ? joins
         .filter((j) => !list?.members.some((m) => m.name === j.by && m.sign === j.sign))
-        .map((j) => ({ name: j.by, fingerprint: fingerprint(j), avatar: j.github!.avatar, github: j.github! }))
+        .map((j) => ({ name: j.by, fingerprint: fingerprint(j), avatar: j.github!.avatar, github: j.github!, ...(list?.members.some((m) => m.name === j.by) ? { newKey: true as const } : {}) }))
     : []
   if (!member) return { ...common, stage: 'waiting', requests }
   const local = await readLocal(host)

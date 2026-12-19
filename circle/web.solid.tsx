@@ -400,7 +400,7 @@ function CircleSettings() {
             {(r) => (
               <div class="flex items-center gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
                 <Avatar name={r.name} avatar={r.avatar} size="md" />
-                <span class="flex-1">@{r.github.login}<span class="block font-mono text-[0.6875rem] text-muted-foreground">{r.fingerprint}</span></span>
+                <span class="flex-1">@{r.github.login}<Show when={r.newKey}><span class="text-amber-600"> · asks for a new key: approve only after @{r.github.login} reads you this fingerprint</span></Show><span class="block font-mono text-[0.6875rem] text-muted-foreground">{r.fingerprint}</span></span>
                 <Button size="sm" class="max-md:h-11" onClick={() => act(() => api.action(ApproveAction, { name: r.name }, { conversationId: ROOT }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
                   <Check class="size-3.5" /> Approve
                 </Button>
