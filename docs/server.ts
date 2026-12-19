@@ -45,6 +45,7 @@ import {
 } from "./reports.ts";
 import { plan, promote } from "./promote.ts";
 import { readRewrite, rewrite, saveRewrite } from "./rewrite.ts";
+import { MAX_VOICE } from "./rewrite-defaults.ts";
 import { titleOf } from "./tree.ts";
 import { uploads } from "./upload.ts";
 
@@ -62,6 +63,7 @@ type Host = {
   home: string;
   modelRuntime: { getAvailableSnapshot(): { provider: string; id: string }[] };
   projects(): Promise<Project[]>;
+  projectSettings(): Promise<Record<string, unknown>>;
   want<S>(api: { name: string }): S | undefined;
   harness(): Harness;
   conversations(): { id: number }[];
@@ -394,6 +396,22 @@ async function read(
   return doc.status === "ok" && stdout.trim() ? { ...doc, dirty: true } : doc;
 }
 
+/** `docs.voiceFile` in the project's settings: a tracked doc the "Fix to voice" rewrite follows. */
+async function voicePath(host: Pick<Host, "projectSettings">) {
+  const docs = (await host.projectSettings()).docs as { voiceFile?: unknown } | undefined;
+  return typeof docs?.voiceFile === "string" && docs.voiceFile.trim() ? docs.voiceFile.trim() : null;
+}
+
+async function voiceFile(host: Pick<Host, "projectRoot" | "projectSettings">) {
+  const path = await voicePath(host);
+  if (!path) return null;
+  const { file, stat } = await repoFile(host, path).catch(() => {
+    throw new Error(`The voice file ${path} in .ultimate/settings.json is not a tracked doc.`);
+  });
+  if (stat.size > MAX_VOICE * 4) throw new Error(`The voice file ${path} is over ${MAX_VOICE * 4} bytes.`);
+  return { path, text: await readFile(file, "utf8") };
+}
+
 async function repoFile(host: Pick<Host, "projectRoot">, path: string) {
   if (!(await list(host)).includes(path))
     throw new Error(`Not a doc the viewer shows: ${path}`);
@@ -664,10 +682,13 @@ export const actions = {
       typeof promote
     >[1]),
   sweep: (_args: unknown, { host }: Ctx) => sweep(host, Date.now()),
-  rewriteSettings: (_args: unknown, { host }: Ctx) => readRewrite(host),
+  rewriteSettings: async (_args: unknown, { host }: Ctx) => ({
+    ...(await readRewrite(host)),
+    voiceFile: await voicePath(host),
+  }),
   rewriteSave: (args: unknown, { host }: Ctx) => saveRewrite(host, args),
   rewrite: (args: unknown, { host, signal }: Ctx) =>
-    rewrite(host, args, signal),
+    rewrite(host, args, signal, () => voiceFile(host)),
   begin: (args: unknown, { host }: Ctx) => {
     const { dir, name, size, onConflict } = (args ?? {}) as Record<
       string,

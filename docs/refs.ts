@@ -1,6 +1,11 @@
 /** Docs: the repository's Markdown files, read-only, the project's reports, and comments on them. Browser-safe. */
 import { defineEntry } from "@earendil-works/pi-durable";
 import { actionRef } from "@/sdk/solid";
+import type {
+  RewriteMode,
+  RewriteSettings,
+  RewriteView,
+} from "./rewrite-defaults.ts";
 
 /** One comment on a doc: the text it is about (empty for the doc as a whole), the heading above it, and what to say. */
 export type DocComment = { quote?: string; heading?: string; text: string };
@@ -242,18 +247,18 @@ export const PromoteAction = actionRef<
   }
 >("docs", "promote");
 
-/** `{ mode, text }` → the selected text rewritten by the model in the Docs rewrite settings. User only. */
+/** `{ mode, text, tone? }` → the selected text rewritten by the model in the Docs rewrite settings. `tone` names the target tone of mode `tone`; mode `voice` follows the project's `docs.voiceFile`. User only. */
 export const RewriteAction = actionRef<
-  { mode: "paraphrase" | "grammar"; text: string },
+  { mode: RewriteMode; text: string; tone?: string },
   { text: string; model: string }
 >("docs", "rewrite");
-/** No arguments → the machine-wide rewrite settings (`~/.ultimate/docs-rewrite.json`), defaults filled in. */
-export const RewriteSettingsAction = actionRef<
-  null,
-  { model: string; paraphrase: string; grammar: string }
->("docs", "rewriteSettings");
-/** User only: `{ model, paraphrase, grammar }` → saves the machine-wide rewrite settings and returns them. */
-export const RewriteSaveAction = actionRef<
-  { model: string; paraphrase: string; grammar: string },
-  { model: string; paraphrase: string; grammar: string }
->("docs", "rewriteSave");
+/** No arguments → the machine-wide rewrite settings (`~/.ultimate/docs-rewrite.json`), defaults filled in, and this project's `voiceFile` or null. */
+export const RewriteSettingsAction = actionRef<null, RewriteView>(
+  "docs",
+  "rewriteSettings",
+);
+/** User only: `{ model, paraphrase, grammar, shorten, tone, voice }` → saves the machine-wide rewrite settings and returns them. */
+export const RewriteSaveAction = actionRef<RewriteSettings, RewriteSettings>(
+  "docs",
+  "rewriteSave",
+);
