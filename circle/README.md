@@ -9,11 +9,16 @@ rule you picked is met, with every answer in one input.
 - **Relay.** One Cloudflare Worker with one SQLite Durable Object per group (`relay/`). It keeps a log that only grows,
   refuses a second record with the same id, and pushes each new record over a WebSocket to every member who is online.
   A member who was offline catches up from the last record he saw.
-- **Tokens.** One bearer token per member. The relay keeps only SHA-256 hashes (`TOKENS` secret), and a token writes
-  only records in its own member's name. A token keeps strangers out; trust comes from the signatures.
-- **Keys.** Each member has an Ed25519 key (signs) and an X25519 key (opens cards), in `~/.ultimate/circle/keys.json`.
-- **Member list.** A signed record. Version 1 must be signed by the creator's key, whose fingerprint each member pins in
-  his setting. Each later version must be signed by the creator's key on the list before it. Anything else is refused.
+- **Joining.** Settings → Circle. A co-founder pastes the invite code and presses **Sign in with GitHub** (device flow:
+  a code to enter on github.com). The relay asks GitHub who he is and, when the creator invited that login, gives him
+  his own relay token. His Ultimate makes his keys and posts a signed join request with his GitHub photo.
+- **Approval.** The creator sees each request with photo, login and key fingerprint, and presses Approve. That signs a
+  new version of the member list. A request from an existing member is a key change: approve it only after he reads
+  you the fingerprint.
+- **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token in
+  `~/.ultimate/circle/token`. Both mode 0600.
+- **Member list.** Version 1 is signed by the creator's key, whose fingerprint the invite code carries. Each later
+  version must be signed by the creator's key on the list before it. Anything else is refused.
 - **Encryption.** Each card and answer is sealed once with AES-256-GCM. The content key is wrapped for each member
   with X25519 and HKDF. The seal is bound to the group and the record id. Cloudflare sees only ciphertext, sizes,
   timing and member names.
@@ -23,39 +28,21 @@ rule you picked is met, with every answer in one input.
   asker with every answer. If he presses Send first, the branch gets the answers so far with his reply.
 - **Person only.** Brief, share and answer refuse an agent's call.
 
-## Setting
-
-In `~/.ultimate/settings.json`:
-
-```json
-{
-  "circle": {
-    "me": "my-name",
-    "group": "founders",
-    "relay": "https://circle-relay.<account>.workers.dev",
-    "creator": "creator-name",
-    "creatorFingerprint": "xxxx xxxx xxxx xxxx xxxx xxxx",
-    "projects": ["my-app"]
-  }
-}
-```
-
-`projects` are the project names where the button shows. The first one also shows cards from projects you don't run.
-The relay token goes into `~/.ultimate/circle/.env` as `CIRCLE_TOKEN=…`.
-
 ## Setup
 
-1. Each member: `node ~/.ultimate/extensions/circle/setup.ts key`. Send the key line to the creator. Read your
-   fingerprint to the others once, by voice.
-2. The creator: `node setup.ts token <name>` per member. He puts the hashes into the Worker's `TOKENS` secret and gives
-   each member his own token.
-3. The creator: `cd relay && npx wrangler deploy`, then `npx wrangler secret put TOKENS` with `{"name": "<hash>", …}`.
-4. The creator: `node setup.ts members 1 "<line>" "<line>"`. For a later change, use the next version.
+1. The creator deploys the relay once: `cd relay && npx wrangler deploy --var CREATOR:<his GitHub login>`.
+2. He makes a GitHub OAuth App (any homepage URL, **Enable Device Flow** on) and copies its client id.
+3. Settings → Circle → **Start a new circle**: relay URL, group name, client id. Then **Sign in with GitHub**.
+4. Per co-founder: type his GitHub login, press **Invite**, and send him the invite code.
+5. The co-founder installs this extension, pastes the code in Settings → Circle, presses **Join**, then **Sign in with
+   GitHub**. The creator presses **Approve**.
+
+The setting lives in `~/.ultimate/settings.json` under `circle`; `projects` names the projects where the button shows.
 
 ## Needs
 
-Ultimate with the `messages.extras`, `messages.option-marks` and `inbox.items` points and `MessageQuestions`
-`answerWith`, and `ffmpeg` with libwebp for screenshots.
+Ultimate with the `messages.extras`, `messages.option-marks` (with `avatar`) and `inbox.items` points and
+`MessageQuestions` `answerWith`, and `ffmpeg` with libwebp for screenshots.
 
 ## Tests
 
