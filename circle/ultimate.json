@@ -1,0 +1,10 @@
+{
+  "id": "circle",
+  "name": "Circle",
+  "description": "Ask the whole founder circle: share an answer card, end-to-end encrypted, through a small relay.",
+  "version": "0.1.0",
+  "sdk": ">=1",
+  "category": "workflow",
+  "screenshots": [],
+  "license": "Apache-2.0"
+}

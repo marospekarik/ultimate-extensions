@@ -1,0 +1,49 @@
+# Circle
+
+"Ask the circle" on an answer card: one press writes a brief from the asking branch, you review it, and the card goes
+to every founder in the group. Each founder answers with the real card in his Inbox. The branch continues when the
+rule you picked is met, with every answer in one input.
+
+## How it works
+
+- **Relay.** One Cloudflare Worker with one SQLite Durable Object per group (`relay/`). It keeps a log that only grows,
+  refuses a second record with the same id, and pushes each new record over a WebSocket to every member who is online.
+  A member who was offline catches up from the last record he saw.
+- **Joining.** Settings → Circle. A co-founder pastes the invite code and presses **Sign in with GitHub** (device flow:
+  a code to enter on github.com). The relay asks GitHub who he is and, when the creator invited that login, gives him
+  his own relay token. His Ultimate makes his keys and posts a signed join request with his GitHub photo.
+- **Approval.** The creator sees each request with photo, login and key fingerprint, and presses Approve. That signs a
+  new version of the member list. A request from an existing member is a key change: approve it only after he reads
+  you the fingerprint.
+- **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token in
+  `~/.ultimate/circle/token`. Both mode 0600.
+- **Member list.** Version 1 is signed by the creator's key, whose fingerprint the invite code carries. Each later
+  version must be signed by the creator's key on the list before it. Anything else is refused.
+- **Encryption.** Each card and answer is sealed once with AES-256-GCM. The content key is wrapped for each member
+  with X25519 and HKDF. The seal is bound to the group and the record id. Cloudflare sees only ciphertext, sizes,
+  timing and member names.
+- **Answers.** Signed by their writer. A record whose signature, id or member does not check out is refused.
+- **Blind.** A member sees the others' picks and notes only after he answers. The asker sees them as they come.
+- **Rule.** All (default), a majority or any one of the members asked. When it is met, the card is answered for the
+  asker with every answer. If he presses Send first, the branch gets the answers so far with his reply.
+- **Person only.** Brief, share and answer refuse an agent's call.
+
+## Setup
+
+1. The creator deploys the relay once: `cd relay && npx wrangler deploy --var CREATOR:<his GitHub login>`.
+2. He makes a GitHub OAuth App (any homepage URL, **Enable Device Flow** on) and copies its client id.
+3. Settings → Circle → **Start a new circle**: relay URL, group name, client id. Then **Sign in with GitHub**.
+4. Per co-founder: type his GitHub login, press **Invite**, and send him the invite code.
+5. The co-founder installs this extension, pastes the code in Settings → Circle, presses **Join**, then **Sign in with
+   GitHub**. The creator presses **Approve**.
+
+The setting lives in `~/.ultimate/settings.json` under `circle`; `projects` names the projects where the button shows.
+
+## Needs
+
+Ultimate with the `messages.extras`, `messages.option-marks` (with `avatar`) and `inbox.items` points and
+`MessageQuestions` `answerWith`, and `ffmpeg` with libwebp for screenshots.
+
+## Tests
+
+`node --test test/*.test.ts` in this folder.
