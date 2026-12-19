@@ -1,0 +1,12 @@
+name = "circle-relay"
+main = "worker.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "GROUP"
+class_name = "Group"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Group"]
