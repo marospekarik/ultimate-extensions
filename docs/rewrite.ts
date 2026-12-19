@@ -1,8 +1,11 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeAtomically } from "./reports.ts";
-import { MAX_REWRITE, MODES, DEFAULT_REWRITE } from "./rewrite-defaults.ts";
+import { MAX_REWRITE, MAX_TONE, MAX_VOICE, MODES, DEFAULT_REWRITE } from "./rewrite-defaults.ts";
 import type { RewriteMode, RewriteSettings } from "./rewrite-defaults.ts";
+
+/** The project's voice guide: its path and text, read from a doc the viewer shows. */
+export type VoiceFile = () => Promise<{ path: string; text: string } | null>;
 
 type Response = { text: string; stopReason: string };
 type Model = { provider: string; id: string };
@@ -35,23 +38,53 @@ export async function readRewrite(
 ): Promise<RewriteSettings> {
   const stored = JSON.parse(
     (await readFile(settingsFile(host), "utf8").catch(() => "{}")) || "{}",
-  ) as Partial<RewriteSettings>;
+  ) as Partial<Record<string, unknown>>;
+  const value = (key: keyof RewriteSettings) => {
+    const raw = stored[key];
+    return (typeof raw === "string" && raw.trim()) || DEFAULT_REWRITE[key];
+  };
   return {
-    model: stored.model?.trim() || DEFAULT_REWRITE.model,
-    paraphrase: stored.paraphrase?.trim() || DEFAULT_REWRITE.paraphrase,
-    grammar: stored.grammar?.trim() || DEFAULT_REWRITE.grammar,
+    model: value("model"),
+    ...(Object.fromEntries(MODES.map((mode) => [mode, value(mode)])) as Record<RewriteMode, string>),
   };
 }
 
 export async function saveRewrite(host: Pick<Host, "userHome">, args: unknown) {
-  const { model, paraphrase, grammar } = (args ?? {}) as Record<string, unknown>;
-  for (const value of [model, paraphrase, grammar])
-    if (typeof value !== "string")
-      throw new Error("Expected { model, paraphrase, grammar } as strings");
-  const next = { model, paraphrase, grammar } as RewriteSettings;
+  const input = (args ?? {}) as Record<string, unknown>;
+  const keys = ["model", ...MODES] as const;
+  for (const key of keys)
+    if (typeof input[key] !== "string")
+      throw new Error(`Expected { ${keys.join(", ")} } as strings`);
+  const next = Object.fromEntries(keys.map((key) => [key, input[key]]));
   await mkdir(join(host.userHome, ".ultimate"), { recursive: true });
   await writeAtomically(settingsFile(host), JSON.stringify(next, null, 2), 0o600);
   return readRewrite(host);
+}
+
+/** The system prompt for one call: the mode's instructions, plus the target tone or the voice guide. */
+export async function instructionsFor(
+  settings: RewriteSettings,
+  mode: RewriteMode,
+  tone: unknown,
+  voice: VoiceFile,
+): Promise<string> {
+  const base = settings[mode];
+  if (mode === "tone") {
+    const target = typeof tone === "string" ? tone.trim() : "";
+    if (!target) throw new Error("Name the tone first, for example \"friendly and plain\"");
+    if (target.length > MAX_TONE)
+      throw new Error(`The tone is ${target.length} characters; the limit is ${MAX_TONE}.`);
+    return `${base}\n\nTarget tone: ${target}`;
+  }
+  if (mode === "voice") {
+    const guide = await voice();
+    if (!guide)
+      throw new Error(
+        'This project names no voice file. Add "docs": { "voiceFile": "<path to a tracked .md>" } to .ultimate/settings.json.',
+      );
+    return `${base}\n\n<voice-guide path="${guide.path}">\n${guide.text.slice(0, MAX_VOICE)}\n</voice-guide>`;
+  }
+  return base;
 }
 
 function parseModel(value: string) {
@@ -71,16 +104,22 @@ function parseModel(value: string) {
   };
 }
 
-export async function rewrite(host: Host, args: unknown, signal: AbortSignal) {
-  const { mode, text } = (args ?? {}) as Record<string, unknown>;
+export async function rewrite(
+  host: Host,
+  args: unknown,
+  signal: AbortSignal,
+  voice: VoiceFile,
+) {
+  const { mode, text, tone } = (args ?? {}) as Record<string, unknown>;
   if (!MODES.includes(mode as RewriteMode) || typeof text !== "string")
-    throw new Error("Expected { mode: 'paraphrase' | 'grammar', text }");
+    throw new Error(`Expected { mode: ${MODES.map((m) => `'${m}'`).join(" | ")}, text, tone? }`);
   if (!text.trim()) throw new Error("Select some text first");
   if (text.length > MAX_REWRITE)
     throw new Error(
       `The selection is ${text.length} characters; the limit is ${MAX_REWRITE}. Select a shorter passage.`,
     );
   const settings = await readRewrite(host);
+  const system = await instructionsFor(settings, mode as RewriteMode, tone, voice);
   const model = parseModel(settings.model);
   if (
     !host.modelRuntime
@@ -95,7 +134,7 @@ export async function rewrite(host: Host, args: unknown, signal: AbortSignal) {
     throw new Error("The conversations extension is off, so no model can be called");
   const response = await summaries.askSummaryModel(
     host.modelRuntime,
-    settings[mode as RewriteMode],
+    system,
     text,
     AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
     { model, maxTokens: 8192 },
