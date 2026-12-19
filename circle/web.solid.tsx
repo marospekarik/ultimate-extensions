@@ -51,7 +51,7 @@ function useView() {
 function Line(props: { icon: JSX.Element; children: JSX.Element; class?: string }) {
   return (
     <div class={`${row} ${props.class ?? 'text-muted-foreground'}`} data-circle-line>
-      <span class="flex h-4 shrink-0 items-center">{props.icon}</span>
+      <span class="flex h-4 shrink-0 items-center overflow-visible">{props.icon}</span>
       <span class="min-w-0 flex-1 leading-4">{props.children}</span>
     </div>
   )
@@ -61,7 +61,7 @@ const initials = (name: string) => name.split(/[\s._-]+/).filter(Boolean).slice(
 
 /** A round GitHub photo, or the person's initials when there is none. */
 function Avatar(props: { name: string; avatar?: string; size?: 'sm' | 'md'; dim?: boolean }) {
-  const size = () => (props.size === 'md' ? 'size-7 text-[0.6875rem]' : 'size-4 text-[0.5rem]')
+  const size = () => (props.size === 'md' ? 'size-7 text-[0.6875rem]' : 'size-5 text-[0.5625rem]')
   return (
     <span class={`inline-grid shrink-0 place-items-center overflow-hidden rounded-full bg-brand/20 font-semibold text-brand ring-1 ring-background ${size()} ${props.dim ? 'opacity-40 grayscale' : ''}`} title={props.name} data-circle-avatar={props.name}>
       <Show when={props.avatar} fallback={initials(props.name)}>
@@ -381,7 +381,7 @@ function CircleSettings() {
       </Show>
       <Show when={v()?.stage === 'member' || (v()?.stage === 'waiting' && v()?.me === v()?.creator)}>
         <div class="flex flex-col gap-1" data-circle-members>
-          <p class="font-medium">{v()?.group} · {v()?.members.length} members {v()?.online ? '· live' : '· offline'}</p>
+          <p class="font-medium">{v()?.group} · {v()?.members.length} {v()?.members.length === 1 ? 'member' : 'members'} {v()?.online ? '· live' : '· offline'}</p>
           <For each={v()?.members ?? []}>
             {(m: Person) => (
               <div class="flex items-center gap-2.5 py-1">
@@ -436,7 +436,7 @@ function CircleSummary() {
   return (
     <span class="inline-flex items-center gap-1.5">
       <Show when={v()?.stage === 'member'} fallback={v()?.stage === 'none' ? 'not joined' : v()?.stage === 'signin' ? 'sign in' : 'waiting for approval'}>
-        <Faces names={(v()?.members ?? []).map((m) => m.name)} view={v()} /> {v()?.members.length} members
+        <Faces names={(v()?.members ?? []).map((m) => m.name)} view={v()} /> {v()?.members.length} {v()?.members.length === 1 ? 'member' : 'members'}
       </Show>
       <Show when={v()?.requests.length}> · {v()!.requests.length} to approve</Show>
     </span>
