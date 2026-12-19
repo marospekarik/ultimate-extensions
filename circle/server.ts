@@ -288,7 +288,14 @@ function connect(host: ExtensionHost, setting: Setting, token: string) {
     state.socket = ws
     let live = false
     ws.onmessage = (event) => {
-      const data = JSON.parse(String(event.data)) as { seq?: number; body?: string; caughtUp?: number }
+      if (event.data === 'pong') return
+      let data: { seq?: number; body?: string; caughtUp?: number }
+      try {
+        data = JSON.parse(String(event.data)) as typeof data
+      } catch {
+        host.notice(`Circle: the relay sent something that is not JSON: ${String(event.data).slice(0, 80)}`)
+        return
+      }
       if (data.caughtUp !== undefined) {
         live = true
         backoff = 1_000
