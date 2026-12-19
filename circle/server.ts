@@ -15,7 +15,7 @@ import type { Message } from '@/../../extensions/messages/api.ts'
 import { ConversationsApi } from '@/../../extensions/conversations/api.ts'
 import { aadOf, fingerprint, memberChain, open, seal, signatureOk, signWire } from './crypto.ts'
 import type { Keys } from './crypto.ts'
-import { CARD_ID, circleInput, parseAnswerBody, parseShareBody, parseWire, RULES, ruleMet } from './records.ts'
+import { CARD_ID, circleInput, idOf, parseAnswerBody, parseShareBody, parseWire, RULES, ruleMet } from './records.ts'
 import type { Answer, AnswerBody, Given, Member, Members, Rule, ShareBody, Wire } from './records.ts'
 
 /**
@@ -110,9 +110,11 @@ const stateOf = (host: ExtensionHost) => host.resource<State>('circle.state', ()
 
 /** Everything the relay holds, checked: the member list, then each card and its answers. */
 function derive(state: State, setting: Setting, keys: Keys) {
-  const all = [...state.records.values()].filter((r) => r.group === setting.group)
+  const wrongId = [...state.records.values()].filter((r) => r.group === setting.group && r.id !== idOf(r))
+  const all = [...state.records.values()].filter((r) => r.group === setting.group && r.id === idOf(r))
   const lists = all.filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members')
   const { list, refused } = memberChain(lists, setting.creator, setting.creatorFingerprint)
+  refused.push(...wrongId.map((r) => ({ id: r.id, why: 'its id does not match its contents' })))
   const cards = new Map<string, CardView>()
   if (!list) return { list, cards, refused }
   const member = (name: string) => list.members.find((m) => m.name === name)
