@@ -1,22 +1,22 @@
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { parseEnv } from 'node:util'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { defineExtension, GenerationTask, hook, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
-import type { ConversationId, EntryRecord } from '@earendil-works/pi-durable'
+import type { ConversationId, EntryRecord, JsonObject } from '@earendil-works/pi-durable'
 import type { ExtensionHost } from '@/../../server/extensions.ts'
 import type { ActionContext } from '@/../../server/actions.ts'
 import { every, retryAfter } from '@/../../lib/timers.shared.ts'
 import { imagesOf } from '@/../../lib/entries.shared.ts'
+import { readSettings, updateSettings } from '@/../../lib/settings.ts'
 import { CircleChanged } from './refs.ts'
 import { Messages, MessagesApi } from '@/../../extensions/messages/api.ts'
 import type { Message } from '@/../../extensions/messages/api.ts'
 import { ConversationsApi } from '@/../../extensions/conversations/api.ts'
-import { aadOf, fingerprint, memberChain, open, seal, signatureOk, signWire } from './crypto.ts'
+import { aadOf, fingerprint, memberChain, newKeys, open, seal, signatureOk, signWire } from './crypto.ts'
 import type { Keys } from './crypto.ts'
 import { CARD_ID, circleInput, idOf, parseAnswerBody, parseShareBody, parseWire, RULES, ruleMet } from './records.ts'
-import type { Answer, AnswerBody, Given, Member, Members, Rule, ShareBody, Wire } from './records.ts'
+import type { Answer, AnswerBody, Github, Given, Member, Members, Rule, ShareBody, Wire } from './records.ts'
 
 /**
  * Circle: "Ask the circle" on an answer card sends it, with a brief the asker reviewed, to every founder in the group
@@ -28,34 +28,74 @@ const PING_MS = 30_000
 const IMAGE_BYTES = 400 * 1024
 const MAX_IMAGES = 3
 
-type Setting = { me: string; group: string; relay: string; creator: string; creatorFingerprint: string; projects: string[] }
+/** The circle part of `~/.ultimate/settings.json`. `me`, `creator` and `creatorFingerprint` are set by signing in. */
+type Setting = {
+  relay: string
+  group: string
+  clientId: string
+  github: string
+  projects: string[]
+  me?: string
+  creator?: string
+  creatorFingerprint?: string
+}
+type Joined = Setting & { me: string; creator: string; creatorFingerprint: string }
+const joined = (s: Setting): s is Joined => !!(s.me && s.creator && s.creatorFingerprint)
 
 const dataDir = (host: ExtensionHost) => join(host.userHome, '.ultimate/circle')
+const settingsFile = (host: ExtensionHost) => join(host.userHome, '.ultimate/settings.json')
 
-async function settingOf(host: ExtensionHost): Promise<Setting | string> {
-  const raw = await readFile(join(host.userHome, '.ultimate/settings.json'), 'utf8').then(
-    (t) => (JSON.parse(t) as { circle?: { [k: string]: unknown } }).circle,
-    () => undefined,
-  )
-  const need = 'Add "circle": { "me", "group", "relay", "creator", "creatorFingerprint", "projects" } to ~/.ultimate/settings.json'
-  if (!raw) return need
-  const { me, group, relay, creator, creatorFingerprint, projects } = raw
-  if (![me, group, relay, creator, creatorFingerprint].every((v) => typeof v === 'string') || !Array.isArray(projects)) return need
+async function settingOf(host: ExtensionHost): Promise<Setting | undefined> {
+  const raw = (await readSettings(settingsFile(host))).circle as { [k: string]: unknown } | undefined
+  if (!raw || typeof raw.relay !== 'string' || typeof raw.group !== 'string' || typeof raw.clientId !== 'string') return undefined
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
   return {
-    me: me as string,
-    group: group as string,
-    relay: (relay as string).replace(/\/$/, ''),
-    creator: creator as string,
-    creatorFingerprint: creatorFingerprint as string,
-    projects: projects.filter((p): p is string => typeof p === 'string'),
+    relay: raw.relay.replace(/\/$/, ''),
+    group: raw.group,
+    clientId: raw.clientId,
+    github: (str(raw.github) ?? 'https://github.com').replace(/\/$/, ''),
+    projects: Array.isArray(raw.projects) ? raw.projects.filter((p): p is string => typeof p === 'string') : [],
+    ...(str(raw.me) ? { me: str(raw.me) } : {}),
+    ...(str(raw.creator) ? { creator: str(raw.creator) } : {}),
+    ...(str(raw.creatorFingerprint) ? { creatorFingerprint: str(raw.creatorFingerprint) } : {}),
   }
 }
+const writeSetting = (host: ExtensionHost, change: (s: { [k: string]: unknown }) => void) =>
+  updateSettings(settingsFile(host), (all) => {
+    const circle = { ...((all.circle as object | undefined) ?? {}) } as { [k: string]: unknown }
+    change(circle)
+    all.circle = circle as JsonObject
+  })
 
-/** The relay token (`CIRCLE_TOKEN` in `~/.ultimate/circle/.env`) and this person's keys (`keys.json`). */
+/** This person's relay token (`token`) and keys (`keys.json`), both mode 0600 in `~/.ultimate/circle/`. */
 async function secretsOf(host: ExtensionHost) {
-  const env = await readFile(join(dataDir(host), '.env'), 'utf8').then(parseEnv, () => ({}) as NodeJS.Dict<string>)
+  const token = await readFile(join(dataDir(host), 'token'), 'utf8').then((t) => t.trim() || undefined, () => undefined)
   const keys = await readFile(join(dataDir(host), 'keys.json'), 'utf8').then((t) => JSON.parse(t) as Keys, () => undefined)
-  return { token: env.CIRCLE_TOKEN, keys }
+  return { token, keys }
+}
+async function keysOf(host: ExtensionHost) {
+  const { keys } = await secretsOf(host)
+  if (keys) return keys
+  const made = newKeys()
+  await mkdir(dataDir(host), { recursive: true, mode: 0o700 })
+  await writeFile(join(dataDir(host), 'keys.json'), JSON.stringify(made, null, 2), { mode: 0o600 })
+  return made
+}
+
+/** The invite code a co-founder pastes: where the relay is, which group, who made it and his key's fingerprint. */
+type Invite = { relay: string; group: string; clientId: string; creator: string; creatorFingerprint: string; github?: string }
+const inviteOf = (s: Joined): string =>
+  Buffer.from(JSON.stringify({ relay: s.relay, group: s.group, clientId: s.clientId, creator: s.creator, creatorFingerprint: s.creatorFingerprint, ...(s.github !== 'https://github.com' ? { github: s.github } : {}) } satisfies Invite)).toString('base64url')
+function parseInvite(code: string): Invite {
+  let v: Invite
+  try {
+    v = JSON.parse(Buffer.from(code.trim(), 'base64url').toString('utf8')) as Invite
+  } catch {
+    throw new Error('That is not a circle invite code: copy the whole code from the person who invited you')
+  }
+  if (![v.relay, v.group, v.clientId, v.creator, v.creatorFingerprint].every((x) => typeof x === 'string' && x)) throw new Error('That invite code is incomplete: ask for a new one')
+  if (!/^https?:\/\//.test(v.relay)) throw new Error('That invite code names no relay URL')
+  return v
 }
 
 type Shared = { card: string; at: string; rule: Rule; asked: string[]; auto?: true; closed?: true }
@@ -83,15 +123,22 @@ export type CardView = {
   answers: Given[]
   closed?: 'answered' | 'withdrawn'
 }
+export type Person = { name: string; avatar?: string; fingerprint: string }
 export type View = {
+  /** `none`: no circle setting; `signin`: invited, waits for GitHub; `waiting`: signed in, waits for the creator's approval. */
+  stage: 'none' | 'signin' | 'waiting' | 'member'
   me?: string
   group?: string
+  creator?: string
+  invite?: string
+  device?: { code: string; url: string }
   project: string
   enabled: boolean
   setup: string[]
   online: boolean
   fingerprint?: string
-  members: { name: string; fingerprint: string }[]
+  members: Person[]
+  requests: (Person & { github: Github })[]
   incoming: (CardView & { mine?: Given })[]
   outgoing: { [messageId: string]: CardView & { rule: Rule } }
   refused: { id: string; why: string }[]
@@ -105,18 +152,20 @@ type State = {
   socket?: WebSocket
   opened: Map<string, Buffer[]>
   stop?: () => void
+  device?: { code: string; url: string }
+  signingIn?: AbortController
 }
 const stateOf = (host: ExtensionHost) => host.resource<State>('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map() }))
 
 /** Everything the relay holds, checked: the member list, then each card and its answers. */
-function derive(state: State, setting: Setting, keys: Keys) {
+function derive(state: State, setting: Joined, keys: Keys) {
   const wrongId = [...state.records.values()].filter((r) => r.group === setting.group && r.id !== idOf(r))
   const all = [...state.records.values()].filter((r) => r.group === setting.group && r.id === idOf(r))
   const lists = all.filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members')
   const { list, refused } = memberChain(lists, setting.creator, setting.creatorFingerprint)
   refused.push(...wrongId.map((r) => ({ id: r.id, why: 'its id does not match its contents' })))
   const cards = new Map<string, CardView>()
-  if (!list) return { list, cards, refused }
+  if (!list) return { list, cards, refused, joins: [] as Extract<Wire, { kind: 'join' }>[] }
   const member = (name: string) => list.members.find((m) => m.name === name)
   const openIt = (r: Wire & { seal: { keys: object } }) => {
     const hit = state.opened.get(r.id)
@@ -161,7 +210,8 @@ function derive(state: State, setting: Setting, keys: Keys) {
       if (card && check(r, () => (r.by !== card.from ? `only ${card.from} closes it` : undefined))) card.closed = r.reason
     }
   }
-  return { list, cards, refused }
+  const joins = all.filter((r): r is Extract<Wire, { kind: 'join' }> => r.kind === 'join' && !!r.github && r.github.login === r.by && signatureOk(r, r.sign))
+  return { list, cards, refused, joins }
 }
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z')
@@ -172,25 +222,45 @@ const projectName = (host: ExtensionHost) => names.get(host.home) ?? basename(ho
 
 async function view(host: ExtensionHost): Promise<View> {
   const project = projectName(host)
-  const empty = { project, enabled: false, online: false, members: [], incoming: [], outgoing: {}, refused: [] }
-  const setting = await settingOf(host)
-  if (typeof setting === 'string') return { ...empty, setup: [setting] }
-  if (!setting.projects.includes(project)) return { ...empty, setup: [] }
-  const { token, keys } = await secretsOf(host)
-  const setup = [
-    ...(keys ? [] : ['Make your keys: node ~/.ultimate/extensions/circle/setup.ts key']),
-    ...(token ? [] : ['Put CIRCLE_TOKEN in ~/.ultimate/circle/.env']),
-  ]
   const state = stateOf(host)
-  if (!keys) return { ...empty, me: setting.me, group: setting.group, enabled: true, setup }
-  const { list, cards, refused } = derive(state, setting, keys)
-  if (!list && state.online) setup.push(`No member list from ${setting.creator} that matches the fingerprint you pinned`)
-  if (list && !list.members.some((m) => m.name === setting.me && m.sign === keys.sign)) setup.push(`The member list has no line with your keys; send your key line to ${setting.creator}`)
-  if (state.error) setup.push(state.error)
+  const base = { project, enabled: false, online: state.online, setup: [] as string[], members: [], requests: [], incoming: [], outgoing: {}, refused: [] }
+  const setting = await settingOf(host)
+  if (!setting) return { ...base, stage: 'none' }
+  const { token, keys } = await secretsOf(host)
+  const signedIn = { group: setting.group, ...(state.device ? { device: state.device } : {}), ...(state.error ? { setup: [state.error] } : {}) }
+  if (!joined(setting) || !token || !keys) return { ...base, ...signedIn, stage: 'signin' }
+  const { list, cards, refused, joins } = derive(state, setting, keys)
+  const avatarOf = (name: string) => joins.findLast((j) => j.by === name)?.github?.avatar
+  const person = (m: Member): Person => {
+    const avatar = m.avatar ?? avatarOf(m.name)
+    return { name: m.name, fingerprint: fingerprint(m), ...(avatar ? { avatar } : {}) }
+  }
+  const member = !!list?.members.some((m) => m.name === setting.me && m.sign === keys.sign)
+  const setup = [...(state.error ? [state.error] : [])]
+  if (!list && state.online && setting.me !== setting.creator) setup.push(`No member list from @${setting.creator} matches the invite yet`)
+  const common = {
+    ...base,
+    me: setting.me,
+    group: setting.group,
+    creator: setting.creator,
+    online: state.online,
+    fingerprint: fingerprint(keys),
+    members: (list?.members ?? []).map(person),
+    setup,
+    refused,
+    ...(setting.me === setting.creator ? { invite: inviteOf(setting) } : {}),
+  }
+  const requests = setting.me === setting.creator
+    ? joins
+        .filter((j) => !list?.members.some((m) => m.name === j.by && m.sign === j.sign))
+        .map((j) => ({ name: j.by, fingerprint: fingerprint(j), avatar: j.github!.avatar, github: j.github! }))
+    : []
+  if (!member) return { ...common, stage: 'waiting', requests }
   const local = await readLocal(host)
+  const enabled = setting.projects.includes(project)
   const first = setting.projects[0] === project
   const incoming = [...cards.values()]
-    .filter((c) => c.from !== setting.me && !c.closed && (c.body.project === project || (first && !setting.projects.includes(c.body.project))))
+    .filter((c) => c.from !== setting.me && !c.closed && (c.body.project === project || first || !enabled))
     .map((c) => {
       const mine = c.answers.find((a) => a.by === setting.me) ?? pendingAnswer(local, c.card, setting.me, state, keys, setting.group)
       if (mine) return { ...c, mine }
@@ -202,19 +272,7 @@ async function view(host: ExtensionHost): Promise<View> {
     const card = cards.get(s.card)
     if (card) outgoing[id] = { ...card, rule: s.rule }
   }
-  return {
-    me: setting.me,
-    group: setting.group,
-    project,
-    enabled: true,
-    setup,
-    online: state.online,
-    fingerprint: fingerprint(keys),
-    members: (list?.members ?? []).map((m) => ({ name: m.name, fingerprint: fingerprint(m) })),
-    incoming,
-    outgoing,
-    refused,
-  }
+  return { ...common, stage: 'member', enabled, requests, incoming, outgoing }
 }
 
 /** My answer while it waits in the outbox, so the card shows it as given. */
@@ -228,7 +286,7 @@ function pendingAnswer(local: Local, card: string, me: string, state: State, key
 // ---------- the relay connection ----------
 
 /** POSTs `w` to the relay; `false` when the relay is out of reach. A duplicate counts as sent. */
-async function post(setting: Setting, token: string, w: Wire): Promise<boolean> {
+async function post(setting: Joined, token: string, w: Wire): Promise<boolean> {
   const response = await fetch(`${setting.relay}/g/${setting.group}/records`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -242,7 +300,7 @@ async function post(setting: Setting, token: string, w: Wire): Promise<boolean> 
   throw new Error(`The relay refused ${w.id}: ${why}`)
 }
 
-async function send(host: ExtensionHost, setting: Setting, token: string, w: Wire) {
+async function send(host: ExtensionHost, setting: Joined, token: string, w: Wire) {
   const sent = await post(setting, token, w)
   const local = await readLocal(host)
   if (!sent) local.pending.push(w)
@@ -250,7 +308,7 @@ async function send(host: ExtensionHost, setting: Setting, token: string, w: Wir
   return sent
 }
 
-async function flush(host: ExtensionHost, setting: Setting, token: string) {
+async function flush(host: ExtensionHost, setting: Joined, token: string) {
   const local = await readLocal(host)
   if (!local.pending.length) return
   const left: Wire[] = []
@@ -270,8 +328,18 @@ const changed = (host: ExtensionHost, group: string) =>
     .commit((tx) => host.emit(tx, CircleChanged, { group, records: stateOf(host).records.size }), context)
     .catch((error: unknown) => host.notice(`Circle: ${String(error)}`))
 
+/** (Re)opens the relay connection, in the projects the setting names and, in a preview, only to a local relay. */
+function reconnect(host: ExtensionHost, setting: Joined, token: string) {
+  const state = stateOf(host)
+  state.stop?.()
+  delete state.stop
+  if (!setting.projects.includes(projectName(host))) return
+  if (inPreview() && !/^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(setting.relay)) return
+  state.stop = connect(host, setting, token)
+}
+
 /** One live WebSocket to the group's mailbox: catch up from the last record seen, then get each new one at once. */
-function connect(host: ExtensionHost, setting: Setting, token: string) {
+function connect(host: ExtensionHost, setting: Joined, token: string) {
   const state = stateOf(host)
   let closed = false
   let backoff = 1_000
@@ -335,7 +403,7 @@ function connect(host: ExtensionHost, setting: Setting, token: string) {
 // ---------- continuing the asking branch ----------
 
 /** Each of my shared cards whose rule is met answers its message with every answer; a card no longer open closes. */
-async function continueBranches(host: ExtensionHost, setting: Setting) {
+async function continueBranches(host: ExtensionHost, setting: Joined) {
   const { token, keys } = await secretsOf(host)
   if (!token || !keys) return
   const { cards } = derive(stateOf(host), setting, keys)
@@ -355,7 +423,7 @@ async function continueBranches(host: ExtensionHost, setting: Setting) {
       })
     } else if (waiting || !card) continue
     const reason = message?.state === 'dismissed' ? 'withdrawn' : 'answered'
-    await send(host, setting, token, signWire({ v: 1, kind: 'closed', group: setting.group, by: setting.me, at: now(), card: s.card, reason }, keys))
+    await send(host, setting, token, signWire<Extract<Wire, { kind: 'closed' }>>({ v: 1, kind: 'closed', group: setting.group, by: setting.me, at: now(), card: s.card, reason }, keys))
     s.closed = true
     await writeLocal(host, local)
   }
@@ -380,7 +448,7 @@ async function noteForSend(host: ExtensionHost, re: number): Promise<string | un
   if (!s || s.auto) return undefined
   const setting = await settingOf(host)
   const { keys } = await secretsOf(host)
-  if (typeof setting === 'string' || !keys) return undefined
+  if (!setting || !joined(setting) || !keys) return undefined
   const card = derive(stateOf(host), setting, keys).cards.get(s.card)
   return card && inputFor(re, { ...card, body: { ...card.body, picks: [] } }, s, true)
 }
@@ -469,13 +537,11 @@ const personOnly = (ctx: ActionContext) => {
 
 async function ready(host: ExtensionHost) {
   const setting = await settingOf(host)
-  if (typeof setting === 'string') throw new Error(setting)
-  if (!setting.projects.includes(projectName(host))) throw new Error(`Circle is off in ${projectName(host)}; add it to circle.projects`)
   const { token, keys } = await secretsOf(host)
-  if (!token || !keys) throw new Error('Circle is not set up: run node ~/.ultimate/extensions/circle/setup.ts key, and put CIRCLE_TOKEN in ~/.ultimate/circle/.env')
-  const { list, cards } = derive(stateOf(host), setting, keys)
-  if (!list) throw new Error(`No verified member list yet from ${setting.creator}`)
-  return { setting, token, keys, list, cards }
+  if (!setting || !joined(setting) || !token || !keys) throw new Error('Join the circle first: Settings → Circle')
+  const { list, cards, joins } = derive(stateOf(host), setting, keys)
+  if (!list) throw new Error(`No verified member list yet from @${setting.creator}`)
+  return { setting, token, keys, list, cards, joins }
 }
 
 async function openMessage(host: ExtensionHost, messageId: unknown) {
@@ -487,6 +553,76 @@ async function openMessage(host: ExtensionHost, messageId: unknown) {
   return message
 }
 
+/** GitHub's device flow, then a relay token for that login; posts this person's signed join request. */
+async function signIn(host: ExtensionHost, setting: Setting) {
+  const state = stateOf(host)
+  state.signingIn?.abort()
+  const abort = new AbortController()
+  state.signingIn = abort
+  const form = (url: string, body: { [k: string]: string }) =>
+    fetch(url, { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify(body), signal: abort.signal }).then(
+      async (r) => (await r.json()) as { [k: string]: string | number },
+    )
+  const start = await form(`${setting.github}/login/device/code`, { client_id: setting.clientId, scope: '' })
+  if (typeof start.device_code !== 'string') throw new Error(`GitHub refused the sign-in: ${String(start.error_description ?? start.error ?? 'check the client id and that device flow is on')}`)
+  state.device = { code: String(start.user_code), url: String(start.verification_uri) }
+  delete state.error
+  await changed(host, setting.group)
+  const finish = async () => {
+    let wait = Number(start.interval ?? 5) * 1000
+    const until = Date.now() + Number(start.expires_in ?? 900) * 1000
+    while (Date.now() < until) {
+      await new Promise((resolve) => retryAfter(wait, () => resolve(undefined), { unref: true }))
+      if (abort.signal.aborted) return
+      const got = await form(`${setting.github}/login/oauth/access_token`, { client_id: setting.clientId, device_code: String(start.device_code), grant_type: 'urn:ietf:params:oauth:grant-type:device_code' })
+      if (got.error === 'authorization_pending') continue
+      if (got.error === 'slow_down') {
+        wait += 5000
+        continue
+      }
+      if (typeof got.access_token !== 'string') throw new Error(`GitHub did not sign you in: ${String(got.error_description ?? got.error)}`)
+      return relaySession(host, setting, got.access_token)
+    }
+    throw new Error('The GitHub code expired: press Sign in with GitHub again')
+  }
+  void finish()
+    .catch((error: unknown) => {
+      if (!abort.signal.aborted) state.error = (error as Error).message
+    })
+    .finally(() => {
+      delete state.device
+      if (state.signingIn === abort) delete state.signingIn
+      void changed(host, setting.group)
+    })
+}
+
+async function relaySession(host: ExtensionHost, setting: Setting, githubToken: string) {
+  const response = await fetch(`${setting.relay}/g/${setting.group}/session`, { method: 'POST', body: JSON.stringify({ githubToken }) })
+  const got = (await response.json().catch(() => ({}))) as { token?: string; login?: string; creator?: boolean; error?: string }
+  if (!response.ok || !got.token || !got.login) throw new Error(got.error ?? `The relay answered ${response.status}`)
+  if (setting.creator && got.creator && setting.creator !== got.login) throw new Error('The relay names another creator than your invite')
+  const keys = await keysOf(host)
+  await mkdir(dataDir(host), { recursive: true, mode: 0o700 })
+  await writeFile(join(dataDir(host), 'token'), got.token, { mode: 0o600 })
+  await writeSetting(host, (c) => {
+    c.me = got.login
+    if (got.creator) Object.assign(c, { creator: got.login, creatorFingerprint: fingerprint(keys) })
+  })
+  const fresh = joinedSetting(await settingOf(host))
+  const request = signWire<Extract<Wire, { kind: 'join' }>>({ v: 1, kind: 'join', group: fresh.group, by: fresh.me, at: now(), sign: keys.sign, box: keys.box }, keys)
+  await post(fresh, got.token, request)
+  if (got.creator && ![...stateOf(host).records.values()].some((r) => r.kind === 'members' && r.group === fresh.group)) {
+    const list = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: fresh.group, by: fresh.me, at: now(), list: { version: 1, creator: fresh.me, members: [{ name: fresh.me, sign: keys.sign, box: keys.box }] } }, keys)
+    await post(fresh, got.token, list)
+  }
+  reconnect(host, fresh, got.token)
+}
+
+const joinedSetting = (s: Setting | undefined): Joined => {
+  if (!s || !joined(s)) throw new Error('The circle setting is incomplete: join again from Settings → Circle')
+  return s
+}
+
 const text = (v: unknown, max = 6000) => (typeof v === 'string' && v.length <= max ? v.trim() : undefined)
 const answersOf = (v: unknown): Answer[] =>
   Array.isArray(v) ? v.filter((a): a is Answer => a && typeof a.question === 'string' && (typeof a.answer === 'string' || Array.isArray(a.answer))) : []
@@ -494,6 +630,62 @@ const readersOf = (list: Members, names: string[]): Member[] => list.members.fil
 
 export const actions = {
   async state(_args: unknown, ctx: ActionContext) {
+    return view(ctx.host)
+  },
+  /** `{ relay, group, clientId }`: starts a new circle that this person creates; sign in next. */
+  async create(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const { relay, group, clientId } = (args ?? {}) as { [k: string]: unknown }
+    if (typeof relay !== 'string' || !/^https?:\/\/\S+$/.test(relay.trim())) throw new Error('The relay URL starts with https://')
+    if (typeof group !== 'string' || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(group.trim())) throw new Error('The group name uses lowercase letters, digits and dashes')
+    if (typeof clientId !== 'string' || !clientId.trim()) throw new Error('The GitHub OAuth App client id is required')
+    await writeSetting(ctx.host, (c) => {
+      Object.assign(c, { relay: relay.trim(), group: group.trim(), clientId: clientId.trim(), projects: [projectName(ctx.host)] })
+      for (const k of ['me', 'creator', 'creatorFingerprint']) delete c[k]
+    })
+    return view(ctx.host)
+  },
+  /** `{ code }`: joins the circle an invite code names; sign in next. */
+  async join(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const invite = parseInvite(String((args as { code?: unknown } | null)?.code ?? ''))
+    await writeSetting(ctx.host, (c) => {
+      Object.assign(c, { ...invite, projects: [projectName(ctx.host)] })
+      delete c.me
+    })
+    return view(ctx.host)
+  },
+  /** Starts GitHub's device flow; the view shows the code until GitHub confirms, then this person is signed in. */
+  async signin(_args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const setting = await settingOf(ctx.host)
+    if (!setting) throw new Error('Paste an invite code or start a circle first')
+    await signIn(ctx.host, setting)
+    return view(ctx.host)
+  },
+  /** `{ login }`: the creator lets a GitHub login sign in to the relay. */
+  async invite(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const login = String((args as { login?: unknown } | null)?.login ?? '').trim().replace(/^@/, '').toLowerCase()
+    const { setting, token } = await ready(ctx.host)
+    if (setting.me !== setting.creator) throw new Error(`Only @${setting.creator} invites`)
+    const response = await fetch(`${setting.relay}/g/${setting.group}/invites`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ login }) })
+    if (!response.ok) throw new Error(((await response.json().catch(() => ({}))) as { error?: string }).error ?? `The relay answered ${response.status}`)
+    return { invited: login, code: inviteOf(setting) }
+  },
+  /** `{ name, approve }`: the creator adds a signed-in person to the member list (a new signed version), or not. */
+  async approve(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const { name } = (args ?? {}) as { name?: unknown }
+    const { setting, token, keys, list, joins } = await ready(ctx.host)
+    if (setting.me !== setting.creator) throw new Error(`Only @${setting.creator} approves members`)
+    const join = joins.findLast((j) => j.by === name)
+    if (!join) throw new Error(`No sign-in from ${String(name)} waits`)
+    const members = [...list.members.filter((m) => m.name !== join.by), { name: join.by, sign: join.sign, box: join.box, avatar: join.github!.avatar }]
+    const w = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: setting.group, by: setting.me, at: now(), list: { version: list.version + 1, creator: setting.creator, members } }, keys)
+    if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; approve again when it is back')
+    stateOf(ctx.host).records.set(w.id, w)
+    await changed(ctx.host, setting.group)
     return view(ctx.host)
   },
   async image(args: unknown, ctx: ActionContext) {
@@ -585,13 +777,13 @@ export default function circle(host: ExtensionHost) {
     if (current) names = new Map(names).set(host.home, current.name)
     const setting = await settingOf(host)
     const { token } = await secretsOf(host)
-    if (typeof setting === 'string' || !token || !setting.projects.includes(projectName(host))) return
-    if (inPreview() && !/^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(setting.relay)) return
-    state.stop?.()
-    state.stop = connect(host, setting, token)
-    const stopMessages = every(15_000, () => void continueBranches(host, setting).catch((error: unknown) => host.notice(`Circle: ${(error as Error).message}`)), { unref: true })
+    if (setting && joined(setting) && token) reconnect(host, setting, token)
+    const stopMessages = every(15_000, () => {
+      void settingOf(host).then((s) => (s && joined(s) && stateOf(host).stop ? continueBranches(host, s) : undefined)).catch((error: unknown) => host.notice(`Circle: ${(error as Error).message}`))
+    }, { unref: true })
     opened.defer(() => {
       stopMessages()
+      state.signingIn?.abort()
       state.stop?.()
       delete state.stop
     })

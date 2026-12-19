@@ -1,10 +1,11 @@
 /** @jsxImportSource @solidjs/web */
-import { CircleAlert, Clock, Send, Users, X } from '@lucide/solid'
+import { Check, CircleAlert, Clock, LogIn, Send, Users, X } from '@lucide/solid'
 import { createMemo, createSignal, For, mapArray, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
 import { Button } from '@/components/ui/button.solid.tsx'
-import { Textarea } from '@/components/ui/input.solid.tsx'
+import { Input, Textarea } from '@/components/ui/input.solid.tsx'
+import { CopyValue } from '@/components/ui/copy-value.solid.tsx'
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control.solid.tsx'
 import { ToolImage } from '@/components/ai/tool.solid.tsx'
 import { Markdown } from '@/components/markdown/markdown.solid.tsx'
@@ -14,10 +15,11 @@ import { MessageExtras, MessageQuestions, OptionMarks, Body, answered, cardKey, 
 import type { CardState, OptionMark } from '@/../../extensions/messages/ui.solid.tsx'
 import type { Message } from '@/../../extensions/messages/refs.ts'
 import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
+import { settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
 import { cardMessageId, RULES, shortPicks } from './records.ts'
 import type { Answer, Rule } from './records.ts'
 import { CircleChanged } from './refs.ts'
-import type { CardView, View } from './server.ts'
+import type { CardView, Person, View } from './server.ts'
 
 const StateAction = actionRef<null, View>('circle', 'state')
 const ImageAction = actionRef<{ card: string; n: number }, { data: string; mimeType: string }>('circle', 'image')
@@ -27,6 +29,16 @@ const BriefAction = actionRef<{ messageId: number }, { brief: string }>('circle'
 const ShareAction = actionRef<{ messageId: number; picks: Answer[]; note?: string; brief: string; rule: Rule }, { card: string; sent: boolean; dropped: string[] }>('circle', 'share')
 /** A person only: this member's signed answer. */
 const AnswerAction = actionRef<{ card: string; answers?: Answer[]; note?: string }, { sent: boolean }>('circle', 'answer')
+/** A person only: starts a circle he creates. */
+const CreateAction = actionRef<{ relay: string; group: string; clientId: string }, View>('circle', 'create')
+/** A person only: joins the circle an invite code names. */
+const JoinAction = actionRef<{ code: string }, View>('circle', 'join')
+/** A person only: starts GitHub's device flow. */
+const SigninAction = actionRef<null, View>('circle', 'signin')
+/** A person only, the creator: lets a GitHub login sign in. */
+const InviteAction = actionRef<{ login: string }, { invited: string; code: string }>('circle', 'invite')
+/** A person only, the creator: adds a signed-in person to the member list. */
+const ApproveAction = actionRef<{ name: string }, View>('circle', 'approve')
 
 const row = 'flex w-full items-start gap-2 border-t border-border/60 px-3 py-2 text-left font-mono text-[0.6875rem] font-normal whitespace-normal'
 const cap = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
@@ -42,6 +54,30 @@ function Line(props: { icon: JSX.Element; children: JSX.Element; class?: string 
       <span class="flex h-4 shrink-0 items-center">{props.icon}</span>
       <span class="min-w-0 flex-1 leading-4">{props.children}</span>
     </div>
+  )
+}
+
+const initials = (name: string) => name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('')
+
+/** A round GitHub photo, or the person's initials when there is none. */
+function Avatar(props: { name: string; avatar?: string; size?: 'sm' | 'md'; dim?: boolean }) {
+  const size = () => (props.size === 'md' ? 'size-7 text-[0.6875rem]' : 'size-4 text-[0.5rem]')
+  return (
+    <span class={`inline-grid shrink-0 place-items-center overflow-hidden rounded-full bg-brand/20 font-semibold text-brand ring-1 ring-background ${size()} ${props.dim ? 'opacity-40 grayscale' : ''}`} title={props.name} data-circle-avatar={props.name}>
+      <Show when={props.avatar} fallback={initials(props.name)}>
+        {(src) => <img alt="" class="size-full object-cover" src={src()} />}
+      </Show>
+    </span>
+  )
+}
+
+/** Overlapping avatars of `names`; those in `done` in full colour, the rest dimmed. */
+function Faces(props: { names: string[]; view: View | undefined; done?: string[] }) {
+  const of = (name: string) => props.view?.members.find((m) => m.name === name)?.avatar
+  return (
+    <span class="inline-flex shrink-0 -space-x-1">
+      <For each={props.names}>{(name) => <Avatar name={name} avatar={of(name)} dim={props.done ? !props.done.includes(name) : false} />}</For>
+    </span>
   )
 }
 
@@ -85,11 +121,11 @@ function AskCircle(props: { message: Message }) {
     }, 'review')
   const names = () => others(view.data()).map(cap).join(', ')
   return (
-    <Show when={open() && view.data()?.enabled && (props.message.questions?.length ?? 0) > 0}>
+    <Show when={open() && view.data()?.stage === 'member' && view.data()?.enabled && (props.message.questions?.length ?? 0) > 0}>
       <Show when={shared()} fallback={
         <Show when={step() === 'review' || step() === 'sending'} fallback={
           <div class={`${row} items-center`} data-circle-ask>
-            <Users class="size-3.5 shrink-0 text-muted-foreground" />
+            <Faces names={others(view.data())} view={view.data()} />
             <span class="min-w-0 flex-1 text-muted-foreground">
               {step() === 'writing' ? 'Writing a brief from the branch…' : `Decide it with the circle: ${names() || 'the others'} get this card and a brief.`}
             </span>
@@ -100,7 +136,7 @@ function AskCircle(props: { message: Message }) {
         }>
           <div class="flex flex-col gap-2 border-t border-border/60 px-3 py-2.5" data-circle-review>
             <div class="flex items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
-              <Users class="size-3 text-brand" />
+              <Faces names={others(view.data())} view={view.data()} />
               <span class="flex-1">Brief for {names()} · check it before it goes: it leaves this machine, encrypted</span>
               <button type="button" aria-label="Cancel" class="rounded p-1 hover:text-foreground max-md:p-2.5" onClick={() => setStep('idle')}>
                 <X class="size-3.5" />
@@ -120,7 +156,7 @@ function AskCircle(props: { message: Message }) {
           </div>
         </Show>
       }>
-        {(card) => <Status card={card()} rule={card().rule} />}
+        {(card) => <Status card={card()} rule={card().rule} view={view.data()} />}
       </Show>
       <Show when={view.data()?.setup.length && !shared()}>
         <Line icon={<CircleAlert class="size-3 text-amber-600" />}>Circle setup: {view.data()!.setup.join(' · ')}</Line>
@@ -132,17 +168,18 @@ function AskCircle(props: { message: Message }) {
   )
 }
 
-function Status(props: { card: CardView; rule: Rule }) {
+function Status(props: { card: CardView; rule: Rule; view: View | undefined }) {
   const waiting = () => props.card.asked.filter((n) => !props.card.answers.some((a) => a.by === n))
+  const avatar = (name: string) => props.view?.members.find((m) => m.name === name)?.avatar
   return (
     <>
-      <Line icon={<Users class="size-3 text-brand" />}>
+      <Line icon={<Faces names={props.card.asked} view={props.view} done={props.card.answers.map((a) => a.by)} />}>
         With the circle · continues when {RULES[props.rule].toLowerCase()}
         <Show when={props.card.answers.length}> · answered: {props.card.answers.map((a) => cap(a.by)).join(', ')}</Show>
         <Show when={waiting().length}> · waiting for {waiting().map(cap).join(', ')}</Show>
       </Line>
       <For each={props.card.answers.filter((a) => a.note)}>
-        {(a) => <Line icon={<Users class="size-3 text-emerald-600 dark:text-emerald-400" />} class="text-foreground">{cap(a.by)}: “{a.note}”</Line>}
+        {(a) => <Line icon={<Avatar name={a.by} avatar={avatar(a.by)} />} class="text-foreground">{cap(a.by)}: “{a.note}”</Line>}
       </For>
     </>
   )
@@ -154,8 +191,8 @@ function Images(props: { card: CardView }) {
       <div class="flex flex-wrap gap-2 border-t border-border/60 px-3 py-2">
         <For each={Array.from({ length: props.card.images }, (_, i) => i)}>
           {(n) => {
-            const image = useAction(ImageAction, () => ({ card: props.card.card, n: n() }), { conversation: ROOT })
-            return <Show when={image.data()}>{(img) => <ToolImage alt={`Shared image ${n() + 1}`} image={img()} />}</Show>
+            const image = useAction(ImageAction, () => ({ card: props.card.card, n }), { conversation: ROOT })
+            return <Show when={image.data()}>{(img) => <ToolImage alt={`Shared image ${n + 1}`} image={img()} />}</Show>
           }}
         </For>
       </div>
@@ -171,15 +208,19 @@ function useMarks(input: () => { message: Message }): () => OptionMark[] {
     const id = input().message.id
     if (!v) return []
     const sent = v.outgoing[String(id)]
-    if (sent) return sent.answers.map((a) => ({ who: a.by, answers: a.answers }))
+    const face = (who: string) => {
+      const avatar = v.members.find((m) => m.name === who)?.avatar
+      return avatar ? { avatar } : {}
+    }
+    if (sent) return sent.answers.map((a) => ({ who: a.by, answers: a.answers, ...face(a.by) }))
     const got = v.incoming.find((c) => cardMessageId(c.card) === id)
     if (!got?.mine) return []
-    return [{ who: got.from, answers: got.body.picks }, ...got.answers.filter((a) => a.by !== v.me).map((a) => ({ who: a.by, answers: a.answers }))]
+    return [{ who: got.from, answers: got.body.picks, ...face(got.from) }, ...got.answers.filter((a) => a.by !== v.me).map((a) => ({ who: a.by, answers: a.answers, ...face(a.by) }))]
   }
 }
 
 /** A member's side: the brief, the card and the real answer card, answering to the relay. */
-function Pane(props: { card: View['incoming'][number] }) {
+function Pane(props: { card: View['incoming'][number]; view: View | undefined }) {
   const id = () => cardMessageId(props.card.card)
   const message = (): Message => ({ id: id(), from: 'user', to: 'user', text: props.card.body.text, at: Date.parse(props.card.at), reply: true, state: 'delivered', questions: props.card.body.questions })
   const [, setCards] = useUiState<Record<string, CardState>>(CARDS_KEY, {})
@@ -193,8 +234,9 @@ function Pane(props: { card: View['incoming'][number] }) {
   const others = () => props.card.asked.filter((n) => n !== props.card.mine?.by)
   return (
     <div class="flex min-w-0 flex-col gap-3" data-circle-pane={props.card.card}>
-      <p class="font-mono text-[0.6875rem] text-muted-foreground">
-        {cap(props.card.from)} asks the circle · {props.card.body.project} · {props.card.body.branch} · continues when {RULES[props.card.body.rule].toLowerCase()}
+      <p class="flex items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
+        <Avatar name={props.card.from} avatar={props.view?.members.find((m) => m.name === props.card.from)?.avatar} size="md" />
+        <span>{cap(props.card.from)} asks the circle · {props.card.body.project} · {props.card.body.branch} · continues when {RULES[props.card.body.rule].toLowerCase()}</span>
       </p>
       <div class="overflow-hidden rounded-lg border border-brand/30 bg-brand/5" data-circle-brief>
         <p class="px-3 pt-2.5 font-mono text-[0.6875rem] text-brand">Brief from {cap(props.card.from)}’s branch</p>
@@ -233,7 +275,7 @@ function useInboxItems() {
   const open = createMemo(() => (view.data()?.incoming ?? []).filter((c) => !c.mine).map((c) => c.card))
   const items = mapArray(open, (key) => {
     const card = createMemo(() => view.data()?.incoming.find((c) => c.card === key))
-    const pane = <Show when={card()}>{(c) => <Pane card={c()} />}</Show>
+    const pane = <Show when={card()}>{(c) => <Pane card={c()} view={view.data()} />}</Show>
     return () => {
       const c = card()
       if (!c) return undefined
@@ -263,7 +305,147 @@ function JoinedNote(props: SolidEntryProps) {
   )
 }
 
+const field = 'h-9 font-mono text-[0.75rem] max-md:h-11'
+
+function call<T>(work: () => Promise<T>, setError: (e: string | undefined) => void) {
+  setError(undefined)
+  return work().catch((failure: unknown) => setError(errorMessage(failure)))
+}
+
+/** Settings → Circle: join with an invite code and GitHub, or start a circle; then invite, approve and see members. */
+function CircleSettings() {
+  const view = useView()
+  const [error, setError] = createSignal<string>()
+  const [code, setCode] = createSignal('')
+  const [relay, setRelay] = createSignal('')
+  const [group, setGroup] = createSignal('founders')
+  const [clientId, setClientId] = createSignal('')
+  const [login, setLogin] = createSignal('')
+  const [invited, setInvited] = createSignal<string>()
+  const act = <T,>(work: () => Promise<T>) => call(async () => { await work(); await view.refetch() }, setError)
+  const v = () => view.data()
+  return (
+    <div class="flex max-w-xl flex-col gap-4 text-[0.8125rem]" data-circle-settings>
+      <Show when={v()?.stage === 'none'}>
+        <div class="flex flex-col gap-2" data-circle-join>
+          <p class="font-medium">Join a circle</p>
+          <p class="text-muted-foreground">Paste the invite code a co-founder sent you. Then sign in with GitHub.</p>
+          <div class="flex gap-2">
+            <Input aria-label="Invite code" class={field} placeholder="Invite code" value={code()} onValueChange={setCode} />
+            <Button class="max-md:h-11" disabled={!code().trim()} onClick={() => act(() => api.action(JoinAction, { code: code() }, { conversationId: ROOT }))} data-agent-confirm="Joins the circle the invite code names">
+              Join
+            </Button>
+          </div>
+        </div>
+        <details class="rounded-md border border-border/60 px-3 py-2">
+          <summary class="cursor-pointer text-muted-foreground">Start a new circle instead</summary>
+          <div class="mt-2 flex flex-col gap-2">
+            <Input aria-label="Relay URL" class={field} placeholder="https://circle-relay.<account>.workers.dev" value={relay()} onValueChange={setRelay} />
+            <Input aria-label="Group name" class={field} placeholder="founders" value={group()} onValueChange={setGroup} />
+            <Input aria-label="GitHub OAuth App client id" class={field} placeholder="GitHub OAuth App client id (device flow on)" value={clientId()} onValueChange={setClientId} />
+            <Button class="self-start max-md:h-11" onClick={() => act(() => api.action(CreateAction, { relay: relay(), group: group(), clientId: clientId() }, { conversationId: ROOT }))} data-agent-confirm="Starts a new circle that you create">
+              Start the circle
+            </Button>
+          </div>
+        </details>
+      </Show>
+      <Show when={v()?.stage === 'signin'}>
+        <div class="flex flex-col gap-2" data-circle-signin>
+          <p class="font-medium">Sign in to {v()?.group}</p>
+          <Show when={v()?.device} fallback={
+            <>
+              <p class="text-muted-foreground">GitHub tells the circle who you are. Your Ultimate makes your keys; nothing else leaves this machine.</p>
+              <Button class="self-start max-md:h-11" onClick={() => act(() => api.action(SigninAction, null, { conversationId: ROOT }))} data-agent-confirm="Signs you in to the circle with GitHub">
+                <LogIn class="size-4" /> Sign in with GitHub
+              </Button>
+            </>
+          }>
+            {(device) => (
+              <div class="flex flex-col gap-2 rounded-md border border-brand/30 bg-brand/5 p-3" data-circle-device>
+                <p>Open <a class="underline underline-offset-2" href={device().url} target="_blank" rel="noreferrer">{device().url.replace(/^https?:\/\//, '')}</a> and enter this code:</p>
+                <div class="font-mono text-xl tracking-widest"><CopyValue field="GitHub code" value={device().code} /></div>
+                <p class="flex items-center gap-1.5 text-muted-foreground"><Clock class="size-3.5" /> Waiting for GitHub…</p>
+              </div>
+            )}
+          </Show>
+        </div>
+      </Show>
+      <Show when={v()?.stage === 'waiting'}>
+        <div class="flex items-center gap-3 rounded-md border border-border/60 p-3" data-circle-waiting>
+          <Avatar name={v()!.me!} size="md" />
+          <div>
+            <p>Signed in as <span class="font-medium">@{v()!.me}</span>. @{v()!.creator} approves you next.</p>
+            <p class="font-mono text-[0.6875rem] text-muted-foreground">Your fingerprint: {v()!.fingerprint}</p>
+          </div>
+        </div>
+      </Show>
+      <Show when={v()?.stage === 'member' || (v()?.stage === 'waiting' && v()?.me === v()?.creator)}>
+        <div class="flex flex-col gap-1" data-circle-members>
+          <p class="font-medium">{v()?.group} · {v()?.members.length} members {v()?.online ? '· live' : '· offline'}</p>
+          <For each={v()?.members ?? []}>
+            {(m: Person) => (
+              <div class="flex items-center gap-2.5 py-1">
+                <Avatar name={m.name} avatar={m.avatar} size="md" />
+                <span class="flex-1">@{m.name}{m.name === v()?.creator ? ' · created the circle' : ''}{m.name === v()?.me ? ' · you' : ''}</span>
+                <span class="font-mono text-[0.6875rem] text-muted-foreground">{m.fingerprint}</span>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={v()?.requests.length}>
+        <div class="flex flex-col gap-1" data-circle-requests>
+          <p class="font-medium">Waiting for your approval</p>
+          <For each={v()?.requests ?? []}>
+            {(r) => (
+              <div class="flex items-center gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
+                <Avatar name={r.name} avatar={r.avatar} size="md" />
+                <span class="flex-1">@{r.github.login}<span class="block font-mono text-[0.6875rem] text-muted-foreground">{r.fingerprint}</span></span>
+                <Button size="sm" class="max-md:h-11" onClick={() => act(() => api.action(ApproveAction, { name: r.name }, { conversationId: ROOT }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
+                  <Check class="size-3.5" /> Approve
+                </Button>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={v()?.invite}>
+        <div class="flex flex-col gap-2" data-circle-invite>
+          <p class="font-medium">Invite a co-founder</p>
+          <div class="flex gap-2">
+            <Input aria-label="GitHub login" class={field} placeholder="GitHub login" value={login()} onValueChange={setLogin} />
+            <Button class="max-md:h-11" disabled={!login().trim()} onClick={() => act(async () => setInvited((await api.action(InviteAction, { login: login() }, { conversationId: ROOT })).invited))} data-agent-confirm="Lets this GitHub login sign in to the circle">
+              Invite
+            </Button>
+          </div>
+          <Show when={invited()}>
+            <p class="text-muted-foreground">@{invited()} may sign in. Send him the circle extension and this code:</p>
+          </Show>
+          <div class="rounded-md border border-border/60 px-2 py-1.5 font-mono text-[0.6875rem]"><CopyValue field="Invite code" value={v()!.invite!} /></div>
+        </div>
+      </Show>
+      <For each={v()?.setup ?? []}>{(line) => <p class="flex items-center gap-1.5 text-amber-600"><CircleAlert class="size-3.5" /> {line}</p>}</For>
+      <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
+    </div>
+  )
+}
+
+function CircleSummary() {
+  const view = useView()
+  const v = () => view.data()
+  return (
+    <span class="inline-flex items-center gap-1.5">
+      <Show when={v()?.stage === 'member'} fallback={v()?.stage === 'none' ? 'not joined' : v()?.stage === 'signin' ? 'sign in' : 'waiting for approval'}>
+        <Faces names={(v()?.members ?? []).map((m) => m.name)} view={v()} /> {v()?.members.length} members
+      </Show>
+      <Show when={v()?.requests.length}> · {v()!.requests.length} to approve</Show>
+    </span>
+  )
+}
+
 export default defineWebExtension({
-  provides: [provide(MessageExtras, AskCircle), provide(OptionMarks, useMarks), provide(InboxItems, useInboxItems)],
+  provides: [
+    settingsSection({ id: 'circle', title: 'Circle', order: 60, summary: CircleSummary, body: CircleSettings }),
+    provide(MessageExtras, AskCircle), provide(OptionMarks, useMarks), provide(InboxItems, useInboxItems)],
   entries: { 'circle.note': JoinedNote },
 })

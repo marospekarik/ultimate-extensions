@@ -5,7 +5,7 @@
  */
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, verify } from 'node:crypto'
 import type { KeyObject } from 'node:crypto'
-import type { Member, Members, Seal, Wire } from './records.ts'
+import type { Member, Members, Seal, Unsigned, Wire } from './records.ts'
 import { canonical, idOf, signedBytes } from './records.ts'
 
 export type Keys = { sign: string; box: string; signPrivate: string; boxPrivate: string }
@@ -34,7 +34,7 @@ export function fingerprint(m: Pick<Member, 'sign' | 'box'>): string {
 }
 
 export function signWire<W extends Wire>(w: Omit<W, 'id' | 'sig'>, keys: Keys): W {
-  const withId = { ...w, id: idOf(w as Omit<Wire, 'id' | 'sig'>) } as unknown as W
+  const withId = { ...w, id: idOf(w as unknown as Unsigned) } as unknown as W
   return { ...withId, sig: sign(null, Buffer.from(signedBytes(withId)), privateOf(keys.signPrivate)).toString('base64') }
 }
 

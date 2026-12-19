@@ -12,7 +12,9 @@ export type Answer = { question: string; answer: string | string[] }
 export type Rule = 'all' | 'majority' | 'any'
 export const RULES: { [r in Rule]: string } = { all: 'Everyone answers', majority: 'A majority answers', any: 'Any one answer' }
 
-export type Member = { name: string; sign: string; box: string }
+export type Member = { name: string; sign: string; box: string; avatar?: string }
+/** Who the relay says signed in with GitHub; the relay adds it to a join record, outside the member's signature. */
+export type Github = { login: string; id: number; avatar: string }
 /** The member list: plain text, signed by the group's creator. Each change raises `version`. */
 export type Members = { version: number; creator: string; members: Member[] }
 
@@ -42,11 +44,15 @@ export type Wire =
   | { v: 1; kind: 'share'; group: string; id: string; by: string; at: string; card: string; rev: number; to: string[]; seal: Seal; sig: string }
   | { v: 1; kind: 'answer'; group: string; id: string; by: string; at: string; card: string; rev: number; seal: Seal; sig: string }
   | { v: 1; kind: 'closed'; group: string; id: string; by: string; at: string; card: string; reason: 'answered' | 'withdrawn'; sig: string }
+  | { v: 1; kind: 'join'; group: string; id: string; by: string; at: string; sign: string; box: string; github?: Github; sig: string }
 
 export const CARD_ID = /^[a-z0-9][a-z0-9.-]{2,80}$/
-export const NAME = /^[a-z][a-z0-9-]{0,30}$/
+export const NAME = /^[a-z0-9][a-z0-9-]{0,38}$/
 
-export function idOf(w: Omit<Wire, 'id' | 'sig'> | Wire): string {
+type Distribute<T> = T extends unknown ? Omit<T, 'id' | 'sig'> : never
+export type Unsigned = Distribute<Wire>
+
+export function idOf(w: Unsigned | Wire): string {
   switch (w.kind) {
     case 'members':
       return `members-${w.list.version}`
@@ -56,6 +62,8 @@ export function idOf(w: Omit<Wire, 'id' | 'sig'> | Wire): string {
       return `answer-${w.card}-${w.rev}-${w.by}`
     case 'closed':
       return `closed-${w.card}`
+    case 'join':
+      return `join-${w.by}-${w.sign.slice(0, 16).toLowerCase().replace(/[^a-z0-9]/g, '0')}`
   }
 }
 
@@ -71,7 +79,7 @@ export function canonical(value: unknown): string {
   return JSON.stringify(value)
 }
 export const signedBytes = (w: Wire | Omit<Wire, 'sig'>) => {
-  const { sig: _, ...rest } = w as Wire
+  const { sig: _, github: __, ...rest } = w as Wire & { github?: unknown }
   return canonical(rest)
 }
 
@@ -96,6 +104,7 @@ export function parseWire(text: string): Wire | undefined {
     if (!list.members.every((m) => m && str(m.name) && NAME.test(m.name) && str(m.sign) && str(m.box))) return undefined
     return v as unknown as Wire
   }
+  if (v.kind === 'join') return str(v.sign) && str(v.box) ? (v as unknown as Wire) : undefined
   if (!str(v.card) || !CARD_ID.test(v.card)) return undefined
   if (v.kind === 'share' && typeof v.rev === 'number' && Array.isArray(v.to) && v.to.every(str) && sealOk(v.seal)) return v as unknown as Wire
   if (v.kind === 'answer' && typeof v.rev === 'number' && sealOk(v.seal)) return v as unknown as Wire
