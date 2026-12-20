@@ -68,3 +68,11 @@ test('the input names every answer and the questions they differ on', () => {
   assert.match(text, /Note: cheaper/)
   assert.match(text, /differ on 1/)
 })
+
+test('after a removal, the member list drops him and a new seal does not open for him', () => {
+  const chain = memberChain([list(1), list(2, maros, [maros, tom])], 'maros', pin)
+  assert.deepEqual(chain.list?.members.map((m) => m.name), ['maros', 'tom'])
+  const s = seal([Buffer.from('after')], chain.list!.members, aadOf('g', 'share-c-1'))
+  assert.throws(() => open(s, 'vavo', vavo.keys, aadOf('g', 'share-c-1')), /not sealed for vavo/)
+  assert.equal(open(s, 'tom', tom.keys, aadOf('g', 'share-c-1'))[0]!.toString(), 'after')
+})

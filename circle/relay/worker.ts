@@ -19,7 +19,7 @@ async function sha256(text: string) {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const m = /^\/g\/([a-z0-9][a-z0-9-]{0,40})\/(records|ws|session|invites)$/.exec(new URL(request.url).pathname)
+    const m = /^\/g\/([a-z0-9][a-z0-9-]{0,40})\/(records|ws|session|invites|revoke)$/.exec(new URL(request.url).pathname)
     if (!m) return json({ error: 'not found' }, 404)
     return env.GROUP.get(env.GROUP.idFromName(m[1]!)).fetch(request)
   },
@@ -33,6 +33,7 @@ export class Group extends DurableObject<Env> {
     this.sql.exec('CREATE TABLE IF NOT EXISTS records (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, body TEXT NOT NULL)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS tokens (login TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, id INTEGER NOT NULL, avatar TEXT NOT NULL)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS invites (login TEXT PRIMARY KEY)')
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
   }
 
   creator = () => this.env.CREATOR.toLowerCase()
@@ -69,6 +70,17 @@ export class Group extends DurableObject<Env> {
     if (url.pathname.endsWith('/session') && request.method === 'POST') return this.session(request)
     const member = await this.memberOf(request)
     if (!member) return json({ error: 'sign in with GitHub first: no valid relay token' }, 401)
+    if (url.pathname.endsWith('/revoke')) {
+      if (member.login !== this.creator()) return json({ error: `only @${this.creator()} removes members` }, 403)
+      const { login } = (await request.json().catch(() => ({}))) as { login?: unknown }
+      if (typeof login !== 'string' || !/^[a-z0-9-]{1,39}$/i.test(login)) return json({ error: 'a GitHub login is required' }, 400)
+      const gone = login.toLowerCase()
+      if (gone === this.creator()) return json({ error: 'the creator cannot remove himself' }, 400)
+      this.sql.exec('DELETE FROM tokens WHERE login = ?', gone)
+      this.sql.exec('DELETE FROM invites WHERE login = ?', gone)
+      for (const ws of this.ctx.getWebSockets(gone)) ws.close(4001, 'removed from the circle')
+      return json({ revoked: gone })
+    }
     if (url.pathname.endsWith('/invites')) {
       if (member.login !== this.creator()) return json({ error: `only @${this.creator()} invites` }, 403)
       const { login } = (await request.json().catch(() => ({}))) as { login?: unknown }
@@ -107,10 +119,6 @@ export class Group extends DurableObject<Env> {
     const message = JSON.stringify({ seq, body: stored })
     for (const ws of this.ctx.getWebSockets()) ws.send(message)
     return json({ seq })
-  }
-
-  webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
-    if (message === 'ping') ws.send('pong')
   }
 
   webSocketClose(ws: WebSocket, code: number) {

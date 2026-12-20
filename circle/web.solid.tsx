@@ -42,6 +42,7 @@ const SigninAction = actionRef<null, View>('circle', 'signin')
 const InviteAction = actionRef<{ login: string }, { invited: string; code: string }>('circle', 'invite')
 /** A person only, the creator: adds a signed-in person to the member list. */
 const ApproveAction = actionRef<{ name: string }, View>('circle', 'approve')
+const RemoveAction = actionRef<{ name: string }, View>('circle', 'remove')
 
 const row = 'flex w-full items-start gap-2 border-t border-border/60 px-3 py-2 text-left font-mono text-[0.6875rem] font-normal whitespace-normal'
 const cap = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
@@ -405,6 +406,11 @@ function CircleSettings() {
                 <Avatar name={m.name} avatar={m.avatar} size="md" />
                 <span class="flex-1">@{m.name}{m.name === v()?.creator ? ' · created the circle' : ''}{m.name === v()?.me ? ' · you' : ''}</span>
                 <span class="font-mono text-[0.6875rem] text-muted-foreground">{m.fingerprint}</span>
+                <Show when={v()?.me === v()?.creator && m.name !== v()?.creator}>
+                  <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => act(() => api.action(RemoveAction, { name: m.name }, { conversationId: ROOT }))} data-agent-confirm={`Removes @${m.name} from the circle and revokes his relay token`}>
+                    <X class="size-3.5" /> Remove
+                  </Button>
+                </Show>
               </div>
             )}
           </For>

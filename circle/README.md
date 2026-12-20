@@ -17,11 +17,14 @@ rule you picked is met, with every answer in one input.
   you the fingerprint.
 - **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token in
   `~/.ultimate/circle/token`. Both mode 0600.
+- **Removal.** The creator presses Remove beside a member. That signs a new member list without him, so no new card
+  or answer is sealed for him, and the relay deletes his token and invite and closes his connection. He keeps what he
+  already read.
 - **Member list.** Version 1 is signed by the creator's key, whose fingerprint the invite code carries. Each later
   version must be signed by the creator's key on the list before it. Anything else is refused.
 - **Encryption.** Each card and answer is sealed once with AES-256-GCM. The content key is wrapped for each member
   with X25519 and HKDF. The seal is bound to the group and the record id. Cloudflare sees only ciphertext, sizes,
-  timing and member names.
+  timing and member names. Card ids are random, so the relay does not see project names.
 - **Answers.** Signed by their writer. A record whose signature, id or member does not check out is refused.
 - **Blind.** A member sees the others' picks and notes only after he answers. The asker sees them as they come.
 - **Rule.** All (default), a majority or any one of the members asked. When it is met, the card is answered for the

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
@@ -405,6 +406,10 @@ function connect(host: ExtensionHost, setting: Joined, token: string) {
     }
     ws.onclose = (event) => {
       state.online = false
+      if (event.code === 4001) {
+        state.error = `@${setting.creator} removed you from the circle ${setting.group}`
+        closed = true
+      }
       if (event.code === 1006 && !live) state.error = `The relay ${setting.relay} is out of reach; cards wait in the outbox`
       if (closed) return
       cancelRetry = retryAfter(backoff, open, { unref: true })
@@ -720,6 +725,22 @@ export const actions = {
     await changed(ctx.host, setting.group)
     return view(ctx.host)
   },
+  /** `{ name }`: the creator signs a member list without `name`, then the relay deletes his token and invite. */
+  async remove(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const { name } = (args ?? {}) as { name?: unknown }
+    const { setting, token, keys, list } = await ready(ctx.host)
+    if (setting.me !== setting.creator) throw new Error(`Only @${setting.creator} removes members`)
+    if (name === setting.creator) throw new Error('The creator cannot remove himself')
+    if (!list.members.some((m) => m.name === name)) throw new Error(`${String(name)} is not a member`)
+    const w = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: setting.group, by: setting.me, at: now(), list: { version: list.version + 1, creator: setting.creator, members: list.members.filter((m) => m.name !== name) } }, keys)
+    if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; remove again when it is back')
+    stateOf(ctx.host).records.set(w.id, w)
+    const response = await fetch(`${setting.relay}/g/${setting.group}/revoke`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ login: name }) })
+    if (!response.ok) throw new Error(`${String(name)} is off the member list, but the relay kept his token: ${((await response.json().catch(() => ({}))) as { error?: string }).error ?? response.status}. Press Remove again`)
+    await changed(ctx.host, setting.group)
+    return view(ctx.host)
+  },
   async image(args: unknown, ctx: ActionContext) {
     const { card, n } = (args ?? {}) as { card?: unknown; n?: unknown }
     if (typeof card !== 'string' || !CARD_ID.test(card) || typeof n !== 'number') throw new Error('card and n are required')
@@ -748,7 +769,7 @@ export const actions = {
     if (local.shared[String(message.id)]) throw new Error('This card is already with the circle')
     const asked = list.members.map((m) => m.name).filter((n) => n !== setting.me)
     if (!asked.length) throw new Error('The member list has nobody else yet')
-    const card = `${projectName(host).toLowerCase().replace(/[^a-z0-9.-]/g, '-')}-${message.id}-${Date.now().toString(36)}`
+    const card = `c-${randomBytes(12).toString('hex')}`
     const { images, dropped } = await imagesFor(host, message)
     const conversation = host.conversations().find((c) => c.id === message.from)
     const body: ShareBody = {
