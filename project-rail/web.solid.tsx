@@ -954,12 +954,14 @@ function Rail() {
       >
         <div
           class={cn(
-            'group/rail flex flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-r border-border/70 bg-sidebar px-1.5 py-2',
+            'group/rail flex flex-col gap-0.5 overflow-hidden border-r border-border/70 bg-sidebar px-1.5 py-2',
             viewport() === 'phone'
               ? 'fixed inset-y-0 left-[min(85%,26rem)] z-[55] w-14 pt-[calc(env(safe-area-inset-top)+0.5rem)]'
               : 'absolute inset-y-0 left-0 z-40 w-11 transition-[width,box-shadow] duration-150 ease-out hover:w-64 hover:shadow-xl hover:delay-200 has-[:focus-visible]:w-64 has-[:focus-visible]:shadow-xl has-data-open:w-64 has-data-open:shadow-xl',
           )}
-          {...order.handlers}
+          onPointerDown={order.handlers.onPointerDown}
+          onPointerEnter={order.handlers.onPointerEnter}
+          onPointerLeave={order.handlers.onPointerLeave}
         >
           <div class="flex w-full shrink-0 items-center gap-1">
             <a
@@ -1058,28 +1060,33 @@ function Rail() {
             </button>
             <SortToggle class="grid size-10" />
           </Show>
-          <For each={groups()} keyed={(group) => group[0]}>
-            {(group, i) => (
-              <div class="contents">
-                <Heading first={i() === 0} name={blockName(group()[1])} />
-                <For each={group()[1]} keyed={(project) => project.url}>
-                  {(project) => (
-                    <Row
-                      leaving={leaving}
-                      now={now()}
-                      project={project()}
-                      rising={order.rising(project())}
-                    />
-                  )}
-                </For>
-              </div>
-            )}
-          </For>
-          <div class="mt-auto flex shrink-0 flex-col">
-            <Show when={viewport() !== 'phone'}>
-              <Footer where="rail" />
-            </Show>
+          <div
+            class="-mx-1.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1.5 [scrollbar-width:none]"
+            onScroll={order.handlers.onScroll}
+          >
+            <For each={groups()} keyed={(group) => group[0]}>
+              {(group, i) => (
+                <div class="contents">
+                  <Heading first={i() === 0} name={blockName(group()[1])} />
+                  <For each={group()[1]} keyed={(project) => project.url}>
+                    {(project) => (
+                      <Row
+                        leaving={leaving}
+                        now={now()}
+                        project={project()}
+                        rising={order.rising(project())}
+                      />
+                    )}
+                  </For>
+                </div>
+              )}
+            </For>
           </div>
+          <Show when={viewport() !== 'phone'}>
+            <div class="flex shrink-0 flex-col">
+              <Footer where="rail" />
+            </div>
+          </Show>
         </div>
         <Show when={switcher()}>
           <Switcher groups={everyGroup()} leaving={leaving} now={now()} />
