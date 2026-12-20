@@ -1,11 +1,9 @@
 /** @jsxImportSource @solidjs/web */
 import {
   ArrowUpRightIcon,
-  ArrowDownUpIcon,
   EllipsisIcon,
   FlameIcon,
   HouseIcon,
-  LayoutListIcon,
   XIcon,
 } from '@lucide/solid'
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
@@ -171,24 +169,6 @@ function unitsByPending(group: RailProject[]) {
 function sortedByPending(projects: RailProject[]) {
   return blocks(projects).flatMap(([, group]) =>
     sortOn() ? unitsByPending(group).flat() : group,
-  )
-}
-
-function SortToggle(props: { class?: string }) {
-  return (
-    <button
-      aria-label={sortOn() ? 'Auto-sort on' : 'Auto-sort off'}
-      aria-pressed={sortOn() ? 'true' : 'false'}
-      class={cn(
-        'size-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
-        props.class,
-      )}
-      onClick={toggleSort}
-      title={sortOn() ? 'Auto-sort on: waiting, then warm projects first' : 'Auto-sort off'}
-      type="button"
-    >
-      <ArrowDownUpIcon class={cn('size-4', !sortOn() && 'opacity-40')} />
-    </button>
   )
 }
 
@@ -947,158 +927,155 @@ function Rail() {
     blocks(sortedByPending(projects().filter((project) => !project.home))),
   )
   return (
-    <Show when={projects().length >= 2 && (viewport() !== 'phone' || sidebar())}>
-      <nav
-        aria-label="Projects"
-        class={cn('relative shrink-0', viewport() === 'phone' ? 'w-0' : 'w-11')}
-      >
-        <div
-          class={cn(
-            'group/rail flex flex-col gap-0.5 overflow-hidden border-r border-border/70 bg-sidebar px-1.5 py-2',
-            viewport() === 'phone'
-              ? 'fixed inset-y-0 left-[min(85%,26rem)] z-[55] w-14 pt-[calc(env(safe-area-inset-top)+0.5rem)]'
-              : 'absolute inset-y-0 left-0 z-40 w-11 transition-[width,box-shadow] duration-150 ease-out hover:w-64 hover:shadow-xl hover:delay-200 has-[:focus-visible]:w-64 has-[:focus-visible]:shadow-xl has-data-open:w-64 has-data-open:shadow-xl',
-          )}
-          onPointerDown={order.handlers.onPointerDown}
-          onPointerEnter={order.handlers.onPointerEnter}
-          onPointerLeave={order.handlers.onPointerLeave}
+    <>
+      <Show when={switcher()}>
+        <Switcher groups={everyGroup()} leaving={leaving} now={now()} />
+      </Show>
+      <Show when={projects().length >= 2 && (viewport() !== 'phone' || sidebar())}>
+        <nav
+          aria-label="Projects"
+          class={cn('relative shrink-0', viewport() === 'phone' ? 'w-0' : 'w-11')}
         >
-          <div class="flex w-full shrink-0 items-center gap-1">
-            <a
-              aria-current={home()?.current ? 'page' : undefined}
-              aria-label="Home"
-              class={cn(
-                'flex min-w-0 flex-1 shrink-0 items-start gap-2.5 rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                home()?.current
-                  ? 'bg-accent text-foreground'
-                  : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
-              )}
-              href={home() ? href(home()!, false) : '/'}
-              onClick={(event) => {
-                const project = home()
-                if (project) leaving.open(project)(event)
-              }}
+          <div
+            class={cn(
+              'group/rail flex flex-col gap-0.5 overflow-hidden border-r border-border/70 bg-sidebar px-1.5 py-2',
+              viewport() === 'phone'
+                ? 'fixed inset-y-0 left-[min(85%,26rem)] z-[55] w-14 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-[calc(env(safe-area-inset-bottom)+0.5rem)]'
+                : 'absolute inset-y-0 left-0 z-40 w-11 transition-[width,box-shadow] duration-150 ease-out hover:w-64 hover:shadow-xl hover:delay-200 has-[:focus-visible]:w-64 has-[:focus-visible]:shadow-xl has-data-open:w-64 has-data-open:shadow-xl',
+            )}
+            onPointerDown={order.handlers.onPointerDown}
+            onPointerEnter={order.handlers.onPointerEnter}
+            onPointerLeave={order.handlers.onPointerLeave}
+          >
+            <div
+              class="-mx-1.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1.5 [scrollbar-width:none]"
+              onScroll={order.handlers.onScroll}
             >
-              <span
-                class={cn(
-                  'flex shrink-0 flex-col items-center',
-                  viewport() === 'phone' ? 'w-10' : 'w-7',
+              <For each={groups()} keyed={(group) => group[0]}>
+                {(group, i) => (
+                  <div class="contents">
+                    <Heading first={i() === 0} name={blockName(group()[1])} />
+                    <For each={group()[1]} keyed={(project) => project.url}>
+                      {(project) => (
+                        <Row
+                          leaving={leaving}
+                          now={now()}
+                          project={project()}
+                          rising={order.rising(project())}
+                        />
+                      )}
+                    </For>
+                  </div>
                 )}
+              </For>
+            </div>
+            <div class="flex w-full shrink-0 items-center gap-1">
+              <a
+                aria-current={home()?.current ? 'page' : undefined}
+                aria-label="Home"
+                class={cn(
+                  'flex min-w-0 flex-1 shrink-0 items-start gap-2.5 rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  home()?.current
+                    ? 'text-foreground'
+                    : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+                )}
+                href={home() ? href(home()!, false) : '/'}
+                onClick={(event) => {
+                  const project = home()
+                  if (project) leaving.open(project)(event)
+                }}
               >
                 <span
                   class={cn(
-                    'relative flex shrink-0 items-center justify-center',
-                    viewport() === 'phone' ? 'size-10' : 'size-7',
+                    'flex shrink-0 flex-col items-center',
+                    viewport() === 'phone' ? 'w-10' : 'w-7',
                   )}
                 >
-                  <HouseIcon class="size-4" />
-                  <Show when={home()}>
-                    {(project) => (
-                      <>
-                        <Badge
-                          count={project().waiting}
-                          hint={waitingHint(project(), now())}
-                          stale={stale(project(), now())}
-                        />
-                        <Show when={isCacheWarm(project(), now())}>
-                          <span class="absolute -right-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar">
-                            <Flame now={now()} project={project()} />
-                          </span>
-                        </Show>
-                      </>
+                  <span
+                    class={cn(
+                      'relative flex shrink-0 items-center justify-center',
+                      viewport() === 'phone' ? 'size-10' : 'size-7',
+                    )}
+                  >
+                    <span
+                      aria-hidden="true"
+                      class={cn(
+                        'absolute inset-0 rounded-md',
+                        home()?.current
+                          ? 'bg-foreground/15 ring-2 ring-foreground/70'
+                          : 'bg-foreground/10',
+                      )}
+                    />
+                    <HouseIcon class="relative size-4" />
+                    <Show when={home()}>
+                      {(project) => (
+                        <>
+                          <Badge
+                            count={project().waiting}
+                            hint={waitingHint(project(), now())}
+                            stale={stale(project(), now())}
+                          />
+                          <Show when={isCacheWarm(project(), now())}>
+                            <span class="absolute -right-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar">
+                              <Flame now={now()} project={project()} />
+                            </span>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                  </span>
+                  <Show when={home()?.tokens}>
+                    {(count) => (
+                      <span
+                        class={cn(
+                          'font-mono text-[9px] text-muted-foreground tabular-nums',
+                          viewport() === 'phone' ? 'h-3 leading-3' : 'h-2.5 leading-2.5',
+                        )}
+                        title={`@ultimate context: ${count().toLocaleString()} tokens`}
+                      >
+                        {tokens(count())}
+                      </span>
                     )}
                   </Show>
                 </span>
-                <span
-                  class={cn(
-                    'font-mono text-[9px] text-muted-foreground tabular-nums',
-                    viewport() === 'phone' ? 'h-3 leading-3' : 'h-2.5 leading-2.5',
-                  )}
-                  title={
-                    home()?.tokens === undefined
-                      ? undefined
-                      : `@ultimate context: ${home()!.tokens!.toLocaleString()} tokens`
-                  }
-                >
-                  {home()?.tokens === undefined ? '' : tokens(home()!.tokens!)}
+                <span class="min-w-0 flex-1 self-center pr-1 whitespace-nowrap">
+                  <span class="block text-[12px] text-foreground">Home</span>
+                  <Show when={home()}>
+                    {(project) => (
+                      <span
+                        class="block truncate font-mono text-[10px] text-muted-foreground"
+                      >
+                        {warmLine(project(), now())}
+                      </span>
+                    )}
+                  </Show>
                 </span>
-              </span>
-              <span class="min-w-0 flex-1 self-center pr-1 whitespace-nowrap">
-                <span class="block text-[12px] text-foreground">Home</span>
-                <Show when={home()}>
-                  {(project) => (
-                    <span
-                      class="block truncate font-mono text-[10px] text-muted-foreground"
-                    >
-                      {warmLine(project(), now())}
-                    </span>
-                  )}
-                </Show>
-              </span>
-            </a>
-            <SortToggle class="hidden group-hover/rail:grid group-has-data-open/rail:grid group-has-[:focus-visible]/rail:grid" />
+              </a>
+            </div>
             <Show when={viewport() !== 'phone'}>
-              <button
-                aria-label="All projects"
-                class="hidden size-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none group-hover/rail:grid group-has-data-open/rail:grid group-has-[:focus-visible]/rail:grid hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() => setSwitcher(true)}
-                title="All projects, hidden and stopped too"
-                type="button"
-              >
-                <LayoutListIcon class="size-4" />
-              </button>
+              <div class="flex shrink-0 flex-col">
+                <Footer where="rail" />
+              </div>
             </Show>
           </div>
-          <Show when={viewport() === 'phone'}>
-            <button
-              aria-label="All projects"
-              class="flex size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => setSwitcher(true)}
-              type="button"
-            >
-              <LayoutListIcon class="size-4" />
-            </button>
-            <SortToggle class="grid size-10" />
+          <Show when={stopping()} keyed>
+            {(project) => <StopConfirm project={project} />}
           </Show>
-          <div
-            class="-mx-1.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1.5 [scrollbar-width:none]"
-            onScroll={order.handlers.onScroll}
-          >
-            <For each={groups()} keyed={(group) => group[0]}>
-              {(group, i) => (
-                <div class="contents">
-                  <Heading first={i() === 0} name={blockName(group()[1])} />
-                  <For each={group()[1]} keyed={(project) => project.url}>
-                    {(project) => (
-                      <Row
-                        leaving={leaving}
-                        now={now()}
-                        project={project()}
-                        rising={order.rising(project())}
-                      />
-                    )}
-                  </For>
-                </div>
-              )}
-            </For>
-          </div>
-          <Show when={viewport() !== 'phone'}>
-            <div class="flex shrink-0 flex-col">
-              <Footer where="rail" />
-            </div>
-          </Show>
-        </div>
-        <Show when={switcher()}>
-          <Switcher groups={everyGroup()} leaving={leaving} now={now()} />
-        </Show>
-        <Show when={stopping()} keyed>
-          {(project) => <StopConfirm project={project} />}
-        </Show>
-      </nav>
-    </Show>
+        </nav>
+      </Show>
+    </>
   )
 }
 
 export default defineWebExtension({
   slots: { 'shell.rail': [Rail] },
+  commands: [
+    {
+      id: 'project-rail.all',
+      title: 'All projects, hidden and stopped too',
+      opens: true,
+      run: () => setSwitcher(true),
+    },
+    { id: 'project-rail.sort', title: 'Toggle project auto-sort', run: toggleSort },
+  ],
 })
