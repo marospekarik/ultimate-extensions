@@ -389,7 +389,7 @@ function CircleSettings() {
           }>
             {(device) => (
               <div class="flex flex-col gap-2 rounded-md border border-brand/30 bg-brand/5 p-3" data-circle-device>
-                <p>Open <a class="underline underline-offset-2" href={device().url} target="_blank" rel="noreferrer">{device().url.replace(/^https?:\/\//, '')}</a> and enter this code:</p>
+                <p>Open <a class="underline underline-offset-2" href={device().url.startsWith('https://github.com/') || device().url.startsWith('http://127.0.0.1') ? device().url : undefined} target="_blank" rel="noreferrer">{device().url.replace(/^https?:\/\//, '')}</a> and enter this code:</p>
                 <div class="font-mono text-xl tracking-widest"><CopyValue field="GitHub code" value={device().code} /></div>
                 <p class="flex items-center gap-1.5 text-muted-foreground"><Clock class="size-3.5" /> Waiting for GitHub…</p>
               </div>
@@ -455,6 +455,7 @@ function CircleSettings() {
             <p class="text-muted-foreground">Send @{invited()} the circle extension and this code.</p>
           </Show>
           <InviteCode code={v()!.invite!} />
+          <p class="text-muted-foreground" data-circle-invite-note>The same code for every member of this group. Only GitHub users you invite can join.</p>
         </div>
       </Show>
       <For each={v()?.setup ?? []}>{(line) => <p class="flex items-center gap-1.5 text-amber-600"><CircleAlert class="size-3.5" /> {line}</p>}</For>

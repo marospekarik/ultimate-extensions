@@ -5,6 +5,8 @@
  * comes from the signatures each member checks; the relay holds only ciphertext.
  */
 import { DurableObject } from 'cloudflare:workers'
+import { parseWire, writeRefusal } from '../records.ts'
+import type { Members } from '../records.ts'
 
 type Env = { GROUP: DurableObjectNamespace<Group>; CREATOR: string; GITHUB_API?: string }
 type Login = { login: string; id: number; avatar: string }
@@ -58,6 +60,8 @@ export class Group extends DurableObject<Env> {
     if (!response.ok) return json({ error: `GitHub did not accept the sign-in (${response.status}); sign in again` }, 401)
     const user = (await response.json()) as { login: string; id: number; avatar_url: string }
     const login = user.login.toLowerCase()
+    const known = this.sql.exec<{ id: number }>('SELECT id FROM tokens WHERE login = ?', login).toArray()[0]
+    if (known && known.id !== user.id) return json({ error: `@${login} belonged to another GitHub account here; ask @${this.creator()} to remove the old member first` }, 403)
     const invited = login === this.creator() || this.sql.exec('SELECT 1 FROM invites WHERE login = ?', login).toArray().length > 0
     if (!invited) return json({ error: `@${login} is not invited to this circle; ask @${this.creator()} to invite you` }, 403)
     const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -104,15 +108,20 @@ export class Group extends DurableObject<Env> {
     if (request.method !== 'POST') return json({ error: 'GET or POST' }, 405)
     const body = await request.text()
     if (body.length > MAX_BODY) return json({ error: `a record is at most ${MAX_BODY} bytes` }, 413)
-    let record: { id?: unknown; by?: unknown; kind?: unknown; github?: unknown }
-    try {
-      record = JSON.parse(body) as typeof record
-    } catch {
-      return json({ error: 'the body is not JSON' }, 400)
-    }
-    if (typeof record.id !== 'string' || !/^[a-z0-9.-]{3,160}$/.test(record.id)) return json({ error: 'the record has no valid id' }, 400)
-    if (record.by !== member.login) return json({ error: `a token of ${member.login} writes only records by ${member.login}` }, 403)
-    if (this.sql.exec('SELECT 1 FROM records WHERE id = ?', record.id).toArray().length) return json({ error: `${record.id} is already on the relay`, duplicate: true }, 409)
+    const record = parseWire(body)
+    if (!record) return json({ error: 'the body is not a circle record' }, 400)
+    const one = (sql: string, ...args: string[]) => this.sql.exec<{ body: string }>(sql, ...args).toArray()[0]?.body
+    const latest = one("SELECT body FROM records WHERE id LIKE 'members-%' ORDER BY seq DESC LIMIT 1")
+    const why = writeRefusal(record, {
+      group: /^\/g\/([^/]+)\//.exec(url.pathname)![1]!,
+      login: member.login,
+      creator: this.creator(),
+      members: latest ? (JSON.parse(latest) as { list: Members }).list.members.map((m) => m.name) : [],
+      sharedBy: (card) => (JSON.parse(one('SELECT body FROM records WHERE id = ?', `share-${card}-1`) ?? '{}') as { by?: string }).by,
+    })
+    if (why) return json({ error: why }, 403)
+    const held = this.sql.exec<{ body: string }>('SELECT body FROM records WHERE id = ?', record.id).toArray()[0]
+    if (held) return json({ error: `${record.id} is already on the relay`, duplicate: true, sig: (JSON.parse(held.body) as { sig?: string }).sig }, 409)
     const { github: _, ...rest } = record
     const stored = record.kind === 'join' ? JSON.stringify({ ...rest, github: { login: member.login, id: member.id, avatar: member.avatar } }) : body
     const seq = this.sql.exec<{ seq: number }>('INSERT INTO records (id, body) VALUES (?, ?) RETURNING seq', record.id, stored).one().seq

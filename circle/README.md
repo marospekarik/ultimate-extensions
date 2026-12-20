@@ -15,8 +15,9 @@ rule you picked is met, with every answer in one input.
 - **Approval.** The creator sees each request with photo, login and key fingerprint, and presses Approve. That signs a
   new version of the member list. A request from an existing member is a key change: approve it only after he reads
   you the fingerprint.
-- **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token in
-  `~/.ultimate/circle/token`. Both mode 0600.
+- **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token per group in
+  `~/.ultimate/circle/token-<group>`. Both mode 0600, written atomically. A lock makes the keys once, even when
+  several projects sign in at the same time. A damaged file stops circle with its path; it is never replaced.
 - **Removal.** The creator presses Remove beside a member. That signs a new member list without him, so no new card
   or answer is sealed for him, and the relay deletes his token and invite and closes his connection. He keeps what he
   already read.
@@ -26,10 +27,20 @@ rule you picked is met, with every answer in one input.
   with X25519 and HKDF. The seal is bound to the group and the record id. Cloudflare sees only ciphertext, sizes,
   timing and member names. Card ids are random, so the relay does not see project names.
 - **Answers.** Signed by their writer. A record whose signature, id or member does not check out is refused.
-- **Blind.** A member sees the others' picks and notes only after he answers. The asker sees them as they come.
+- **Blind on screen only.** A member's screen shows the others' picks and notes only after he answers. The asker sees
+  them as they come. Each answer is sealed for every member, so a member's own machine (and an agent on it) can read
+  the others' picks before he answers.
 - **Rule.** All (default), a majority or any one of the members asked. When it is met, the card is answered for the
   asker with every answer. If he presses Send first, the branch gets the answers so far with his reply.
 - **Person only.** Brief, share and answer refuse an agent's call.
+- **Relay rules.** The relay takes a record only when its id matches its contents and its group matches the URL. Only
+  the creator writes member lists, a member writes only his own answers, and only the asker closes his card. Until the
+  creator approves him, a person writes only his own join request.
+- **What reaches the branch.** Answers must fit the card's questions; a note is at most 2000 characters and a brief at
+  most 6000. The branch reads each answer in an `<answer from="…">` block, marked as another founder's data and not
+  as instructions.
+- **Outbox.** A share or answer goes into `circle.json` first, then to the relay; it stays there until the relay has
+  it, so a restart resumes it. A record the relay refuses leaves the outbox with an error.
 
 ## Setup
 
@@ -49,4 +60,4 @@ Ultimate with the `messages.extras`, `messages.option-marks` (with `avatar`) and
 
 ## Tests
 
-`node --test test/*.test.ts` in this folder.
+`node --import ./test/clone.mjs --test test/*.test.ts` in this folder (`ULTIMATE_CLONE` names the Ultimate clone; default `~/Projects/ultimate`).
