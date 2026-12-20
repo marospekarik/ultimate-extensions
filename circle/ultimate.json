@@ -2,7 +2,7 @@
   "id": "circle",
   "name": "Circle",
   "description": "Ask your founder circle on an answer card, end-to-end encrypted through a small relay.",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "sdk": ">=1",
   "category": "workflow",
   "screenshots": [],
@@ -10,6 +10,5 @@
   "permissions": [
     "network",
     "files"
-  ],
-  "fork": "marospekarik/ultimate"
+  ]
 }
