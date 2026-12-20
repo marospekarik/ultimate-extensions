@@ -520,7 +520,12 @@ function AddButton(props: { dir: string; uploads: Uploads }) {
 }
 
 type Since = "all" | "today" | "week" | "month";
-const SINCE_DAYS: Record<Since, number> = { all: 0, today: 1, week: 7, month: 30 };
+const SINCE_DAYS: Record<Since, number> = {
+  all: 0,
+  today: 1,
+  week: 7,
+  month: 30,
+};
 
 function Files(props: {
   paths: string[];
@@ -542,7 +547,8 @@ function Files(props: {
   const filtering = () => Boolean(needle()) || since() !== "all";
   const matches = (path: string) =>
     (since() === "all" ||
-      (props.dates[path]?.modified ?? 0) >= now() - SINCE_DAYS[since() as Since] * DAY) &&
+      (props.dates[path]?.modified ?? 0) >=
+        now() - SINCE_DAYS[since() as Since] * DAY) &&
     (!needle() ||
       path.toLowerCase().includes(needle()) ||
       (props.titles[path]?.toLowerCase().includes(needle()) ?? false));
@@ -550,9 +556,7 @@ function Files(props: {
     props.reports.flatMap((report) => {
       const nested = (report.nested ?? []).filter(matches);
       if (!matches(report.path) && nested.length === 0) return [];
-      return [
-        matches(report.path) ? report : { ...report, nested },
-      ];
+      return [matches(report.path) ? report : { ...report, nested }];
     }),
   );
   const shownPaths = createMemo(() => props.paths.filter(matches));
@@ -612,7 +616,10 @@ function Files(props: {
           title={allFolded() ? "Unfold all" : "Fold all"}
           variant="ghost"
         >
-          <Show fallback={<ChevronsDownUpIcon class="size-4" />} when={allFolded()}>
+          <Show
+            fallback={<ChevronsDownUpIcon class="size-4" />}
+            when={allFolded()}
+          >
             <ChevronsUpDownIcon class="size-4" />
           </Show>
         </Button>
@@ -660,7 +667,13 @@ function Files(props: {
           titles={props.titles}
           total={props.paths.length}
         />
-        <Show when={shownPaths().length === 0 && shownReports().length === 0 && pinned().length === 0}>
+        <Show
+          when={
+            shownPaths().length === 0 &&
+            shownReports().length === 0 &&
+            pinned().length === 0
+          }
+        >
           <p class="text-muted-foreground px-3 py-2 font-mono text-[12px]">
             No docs match.
           </p>
@@ -2127,8 +2140,65 @@ function Docs() {
     }
   };
   let main: HTMLElement | undefined;
-  createEffect(path, () => {
-    if (!nav.anchor.hash) main?.scrollTo({ top: 0 });
+  let content: HTMLDivElement | undefined;
+  const [places, setPlaces] = useExtensionUiState<Record<string, number>>(
+    "scroll",
+    {},
+  );
+  let shown: string | null = null;
+  let top: number | undefined;
+  let restoring: number | undefined;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  const savePlace = () => {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+    const current = shown;
+    const at = top;
+    top = undefined;
+    if (!current || at === undefined || places()[current] === at) return;
+    setPlaces((previous) => {
+      const rest = { ...previous };
+      delete rest[current];
+      return Object.fromEntries(
+        Object.entries({ ...rest, [current]: at }).slice(-50),
+      );
+    });
+  };
+  const restore = () => {
+    if (restoring !== undefined) main?.scrollTo({ top: restoring });
+  };
+  createEffect(path, (current) => {
+    savePlace();
+    shown = current;
+    const saved = nav.anchor.hash
+      ? undefined
+      : (current && places()[current]) || 0;
+    restoring = saved || undefined;
+    if (saved !== undefined) main?.scrollTo({ top: saved });
+  });
+  onSettled(() => {
+    const scroller = main!;
+    const stop = () => {
+      restoring = undefined;
+    };
+    const onScroll = () => {
+      if (restoring !== undefined) return;
+      top = Math.round(scroller.scrollTop);
+      saveTimer ??= setTimeout(savePlace, 300);
+    };
+    const resized = new ResizeObserver(restore);
+    resized.observe(content!);
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    inputs.forEach((name) =>
+      scroller.addEventListener(name, stop, { passive: true }),
+    );
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      savePlace();
+      resized.disconnect();
+      inputs.forEach((name) => scroller.removeEventListener(name, stop));
+      scroller.removeEventListener("scroll", onScroll);
+    };
   });
   const [viewed, setViewed] = createSignal<File>();
   const [ready, setReady] = createSignal<File>();
@@ -2196,7 +2266,11 @@ function Docs() {
         getSelection()?.toString()
       )
         return;
-      from = { x: event.touches[0].clientX, y: event.touches[0].clientY, origin };
+      from = {
+        x: event.touches[0].clientX,
+        y: event.touches[0].clientY,
+        origin,
+      };
     };
     const end = (event: TouchEvent) => {
       const begin = from;
@@ -2517,7 +2591,11 @@ function Docs() {
                   );
                 }}
                 size="icon-xs"
-                title={pinnedNow() ? "Unpin: remove from Pinned" : "Pin: keep it at the top of the list"}
+                title={
+                  pinnedNow()
+                    ? "Unpin: remove from Pinned"
+                    : "Pin: keep it at the top of the list"
+                }
                 variant="ghost"
               >
                 <Show fallback={<PinIcon />} when={pinnedNow()}>
@@ -2616,6 +2694,7 @@ function Docs() {
             ref={main}
           >
             <div
+              ref={content}
               class={cn(
                 "mx-auto",
                 data()?.status === "pdf" ? "max-w-5xl" : "max-w-3xl",
