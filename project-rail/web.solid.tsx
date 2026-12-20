@@ -956,13 +956,46 @@ function Rail() {
           class={cn(
             'group/rail flex flex-col gap-0.5 overflow-hidden border-r border-border/70 bg-sidebar px-1.5 py-2',
             viewport() === 'phone'
-              ? 'fixed inset-y-0 left-[min(85%,26rem)] z-[55] w-14 pt-[calc(env(safe-area-inset-top)+0.5rem)]'
+              ? 'fixed inset-y-0 left-[min(85%,26rem)] z-[55] w-14 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-[calc(env(safe-area-inset-bottom)+0.5rem)]'
               : 'absolute inset-y-0 left-0 z-40 w-11 transition-[width,box-shadow] duration-150 ease-out hover:w-64 hover:shadow-xl hover:delay-200 has-[:focus-visible]:w-64 has-[:focus-visible]:shadow-xl has-data-open:w-64 has-data-open:shadow-xl',
           )}
           onPointerDown={order.handlers.onPointerDown}
           onPointerEnter={order.handlers.onPointerEnter}
           onPointerLeave={order.handlers.onPointerLeave}
         >
+          <div
+            class="-mx-1.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1.5 [scrollbar-width:none]"
+            onScroll={order.handlers.onScroll}
+          >
+            <For each={groups()} keyed={(group) => group[0]}>
+              {(group, i) => (
+                <div class="contents">
+                  <Heading first={i() === 0} name={blockName(group()[1])} />
+                  <For each={group()[1]} keyed={(project) => project.url}>
+                    {(project) => (
+                      <Row
+                        leaving={leaving}
+                        now={now()}
+                        project={project()}
+                        rising={order.rising(project())}
+                      />
+                    )}
+                  </For>
+                </div>
+              )}
+            </For>
+          </div>
+          <Show when={viewport() === 'phone'}>
+            <button
+              aria-label="All projects"
+              class="flex size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setSwitcher(true)}
+              type="button"
+            >
+              <LayoutListIcon class="size-4" />
+            </button>
+            <SortToggle class="grid size-10" />
+          </Show>
           <div class="flex w-full shrink-0 items-center gap-1">
             <a
               aria-current={home()?.current ? 'page' : undefined}
@@ -1048,39 +1081,6 @@ function Rail() {
                 <LayoutListIcon class="size-4" />
               </button>
             </Show>
-          </div>
-          <Show when={viewport() === 'phone'}>
-            <button
-              aria-label="All projects"
-              class="flex size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => setSwitcher(true)}
-              type="button"
-            >
-              <LayoutListIcon class="size-4" />
-            </button>
-            <SortToggle class="grid size-10" />
-          </Show>
-          <div
-            class="-mx-1.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1.5 [scrollbar-width:none]"
-            onScroll={order.handlers.onScroll}
-          >
-            <For each={groups()} keyed={(group) => group[0]}>
-              {(group, i) => (
-                <div class="contents">
-                  <Heading first={i() === 0} name={blockName(group()[1])} />
-                  <For each={group()[1]} keyed={(project) => project.url}>
-                    {(project) => (
-                      <Row
-                        leaving={leaving}
-                        now={now()}
-                        project={project()}
-                        rising={order.rising(project())}
-                      />
-                    )}
-                  </For>
-                </div>
-              )}
-            </For>
           </div>
           <Show when={viewport() !== 'phone'}>
             <div class="flex shrink-0 flex-col">
