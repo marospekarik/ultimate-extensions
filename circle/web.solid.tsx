@@ -3,17 +3,16 @@ import { Check, CircleAlert, Clock, Copy, LogIn, Send, Share, Users, X } from '@
 import { createMemo, createSignal, For, mapArray, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
-import { Avatar as Photo } from '@/components/ui/avatar.solid.tsx'
 import { Button } from '@/components/ui/button.solid.tsx'
 import { Input, Textarea } from '@/components/ui/input.solid.tsx'
 import { CopyValue } from '@/components/ui/copy-value.solid.tsx'
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control.solid.tsx'
 import { ToolImage } from '@/components/ai/tool.solid.tsx'
 import { Markdown } from '@/components/markdown/markdown.solid.tsx'
-import { actionRef, api, defineWebExtension, errorMessage, keepLast, provide, ROOT, useAction, useCopy, useEvents, useUiState, writingAs } from '@/sdk/solid'
+import { actionRef, api, definePoint, defineWebExtension, errorMessage, keepLast, provide, ROOT, useAction, useCopy, useEvents, useUiState, writingAs } from '@/sdk/solid'
 import type { SolidEntryProps } from '@/sdk/solid'
-import { MessageExtras, MessageQuestions, OptionMarks, Body, answered, cardKey, cardOf, CARDS_KEY } from '@/../../extensions/messages/ui.solid.tsx'
-import type { CardState, OptionMark } from '@/../../extensions/messages/ui.solid.tsx'
+import { MessageExtras, MessageQuestions, Body, answered, cardKey, cardOf, CARDS_KEY } from '@/../../extensions/messages/ui.solid.tsx'
+import type { CardState } from '@/../../extensions/messages/ui.solid.tsx'
 import type { Message } from '@/../../extensions/messages/refs.ts'
 import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
 import { settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
@@ -61,14 +60,21 @@ function Line(props: { icon: JSX.Element; children: JSX.Element; class?: string 
   )
 }
 
+const initials = (name: string) =>
+  name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join('')
+
 /** A round GitHub photo, or the person's initials when there is none. */
 function Avatar(props: { name: string; avatar?: string; size?: 'sm' | 'md'; dim?: boolean }) {
   return (
-    <Photo
-      class={`ring-1 ring-background ${props.size === 'md' ? 'size-7 text-[0.6875rem]' : 'size-5 text-[0.5625rem]'} ${props.dim ? 'opacity-40 grayscale' : ''}`}
-      name={props.name}
-      src={props.avatar}
-    />
+    <span
+      class={`inline-grid shrink-0 place-items-center overflow-hidden rounded-full bg-brand/20 font-semibold text-brand ring-1 ring-background ${props.size === 'md' ? 'size-7 text-[0.6875rem]' : 'size-5 text-[0.5625rem]'} ${props.dim ? 'opacity-40 grayscale' : ''}`}
+      data-avatar={props.name}
+      title={props.name}
+    >
+      <Show when={props.avatar} fallback={initials(props.name)}>
+        {(src) => <img alt="" class="size-full object-cover" src={src()} />}
+      </Show>
+    </span>
   )
 }
 
@@ -200,6 +206,10 @@ function Images(props: { card: CardView }) {
     </Show>
   )
 }
+
+type OptionMark = { who: string; answers: Answer[]; avatar?: string }
+/** The messages extension's option marks: a host whose answer card reads this point draws them; any other ignores them. */
+const OptionMarks = definePoint<{ message: Message }, OptionMark[]>('messages.option-marks')
 
 /** Everyone's picks on the options, shown to the asker at once and to a member only after he answered. */
 function useMarks(input: () => { message: Message }): () => OptionMark[] {
