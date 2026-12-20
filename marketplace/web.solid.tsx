@@ -403,10 +403,16 @@ function Detail(props: {
           <p
             class={cn(
               'mt-1 font-mono text-[11px]',
-              !props.row.offer ? 'text-warning' : props.row.compat && props.row.compat.state !== 'works' ? 'text-muted-foreground' : 'text-success',
+              !props.row.offer
+                ? 'text-warning'
+                : forkOf(props.row) || (props.row.compat && props.row.compat.state !== 'works')
+                  ? 'text-muted-foreground'
+                  : 'text-success',
             )}
           >
-            {props.row.offer
+            {props.row.offer && forkOf(props.row)
+              ? `API level fits your Ultimate ${props.ultimate} (API level ${props.level})`
+              : props.row.offer
               ? `works with your Ultimate ${props.ultimate} (API level ${props.level})`
               : `not compatible with your Ultimate ${props.ultimate} (API level ${props.level})`}
           </p>
