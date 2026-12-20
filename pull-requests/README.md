@@ -19,16 +19,15 @@ and inline comments in time order.
 - **Run locally** runs the PR on this machine with the command the user setting names:
   `{ "pullRequests": { "localRun": { "owner/repo": "npm run pr:run {n}" } } }` in `~/.ultimate/settings.json`
   (`{n}` is the PR number; the command is split on spaces, no shell). It starts in the project checkout as a detached
-  process group that outlives the action, writing `pr-runs/<n>.log` in the instance home; the first
-  `http://localhost:<port>` in that log is its address. A line under the buttons links it with the commit it started
+  process group that outlives the action, writing `pr-runs/<n>.log` in the instance home. Only its startup line supplies
+  the local URL: a line that is the text in `pullRequests.localRunLine["owner/repo"]` (Forma: `"Forma (mock providers): "`)
+  followed by `http://localhost:<port>`, or by a public URL and `  (local: http://localhost:<port>)`. Without the
+  setting, the line must be the bare address. A line under the buttons links it with the commit it started
   on, and **Stop** sends SIGTERM to its group so the command cleans up (Forma's `pr:run` removes its worktree and data),
   killing what is left after 20 s. When the PR has new commits since, **Restart it** starts it on the new head. A run
   that exits by itself shows the end of its log. At most three run at once, the runs survive extension reloads, and a
-  host stop stops them all. When Tailscale is up, each run is also published on the tailnet (never Funnel): a proxy
-  on 127.0.0.1 rewrites Host, Origin and Referer to the run's localhost address (Forma takes POSTs only from its own
-  origin) and redirects back to the tailnet URL, and `tailscale serve --https=<port>` (from 4850, skipping ports in
-  use) points at it. A page opened over the tailnet links that address; Stop turns off the mapping and the proxy with
-  the run. Without Tailscale, the line says the run is reachable only on this machine. Offered only on PRs from people with write access and never from forks, since it runs the PR's code as you;
+  host stop stops them all. Local runs stay on this machine. For a shared preview, explicitly add the `preview` label.
+  Offered only on PRs from people with write access and never from forks, since it runs the PR's code as you;
   repositories without the setting show nothing. The list marks running PRs `running`.
 - **Ultimate preview** shows on PRs that change `.ultimate/`. It fetches the PR's head (as Review diff does) and asks
   `instance` to `start` a separate Ultimate on that commit, labelled `PR #<n>`, with the commit as its project: the
