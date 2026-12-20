@@ -90,8 +90,7 @@ export type LocalRun = {
   startedAt: string
 } & (
   | { status: 'starting' | 'stopping' }
-  /** `tailnet`: the same run over `tailscale serve`, when Tailscale is up. */
-  | { status: 'running'; url: string; tailnet?: string }
+  | { status: 'running'; url: string }
   | { status: 'failed'; error: string }
 )
 /** `enabled`: the setting names a command for this repository. */

@@ -837,11 +837,7 @@ function useLocalRun(number: () => number, pr: () => PrDetail | undefined) {
   };
   const address = () => {
     const run = mine();
-    return run?.status === "running"
-      ? onThisMachine
-        ? run.url
-        : (run.tailnet ?? run.url)
-      : undefined;
+    return onThisMachine && run?.status === "running" ? run.url : undefined;
   };
   const button = () => (
     <Show when={enabled()?.trusted && !live()}>
@@ -898,15 +894,14 @@ function useLocalRun(number: () => number, pr: () => PrDetail | undefined) {
               <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground">
                 <CheckIcon class="size-3.5 text-success" />
                 <span>
-                  Running at{" "}
-                  <a
-                    class="underline underline-offset-2"
-                    href={address()}
-                    rel="noreferrer"
-                    target="_blank"
-                  >
-                    {address()}
-                  </a>{" "}
+                  Running{" "}
+                  <Show when={address()} fallback="locally">
+                    {(url) => (
+                      <a class="underline underline-offset-2" href={url()} rel="noreferrer" target="_blank">
+                        {url()}
+                      </a>
+                    )}
+                  </Show>{" "}
                   (commit {sha(run().head)})
                 </span>
                 <span>·</span>
