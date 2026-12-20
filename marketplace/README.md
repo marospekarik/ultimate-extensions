@@ -3,7 +3,9 @@ Browse the community catalogue "Ultimate Extensions" and install, update, pin or
 The **Market** surface lists the catalogue with search, a category filter and the tabs All, Installed and Updates. A detail page shows screenshots, author, version, downloads, permissions in plain words, requirements and the source link.
 
 - **Install** downloads the release, checks its sha256 against the catalogue, unpacks it into a temporary folder, checks it holds only `<id>/` with a matching `ultimate.json`, and moves it into `~/.ultimate/extensions/<id>/`. The extension turns on at once. A first install from a new author asks "Trust <author>?" first.
-- **Update** appears when a newer version fits your Ultimate and the extension is not pinned. Nothing updates on its own. The old folder stays until the new one is in place.
+- **Update** appears when a newer version fits your Ultimate and the extension is not pinned or blocked. Nothing updates on its own. The old folder stays until the new one is in place.
+- A row with an update shows an amber chip with the new version (`↑ 1.3.0`) and its own Update button. The Market icon in the sidebar shows the count.
+- **Update all** sits above the list on the All and Updates tabs when there are updates. It updates one extension after another. A failure does not stop the rest. An update that asks "Update anyway?" for a fork is skipped and listed at the end, so you confirm it on its page. If you close the Market during a run, the run stops after the current extension.
 - **Uninstall** and **Pin** work only on extensions the marketplace installed, recorded in `~/.ultimate/extensions.lock.json`.
 - A **block list** (`blocked.json`, beside the catalogue) names extensions the registry took down. A blocked extension that you installed shows a red "Blocked" tag and a note with the reason, the date and a link to the report. The Market never deletes or turns off a blocked extension. You can uninstall it. The Market refuses to install or update a blocked extension.
 - Built-in names and folders you made by hand are never replaced.

@@ -183,12 +183,13 @@ export const owns = (lock: Lock, id: string) => Object.hasOwn(lock.extensions, i
 
 export type UpdateInfo = { id: string; from: string; to: CatalogueVersion }
 
-/** Installed, unpinned ids with a newer compatible version in the catalogue. */
-export function selectUpdates(catalogue: Catalogue, lock: Lock, level: number): UpdateInfo[] {
+/** Installed, unpinned, not blocked ids with a newer compatible version in the catalogue. */
+export function selectUpdates(catalogue: Catalogue, lock: Lock, level: number, blocked: BlockEntry[] = []): UpdateInfo[] {
   const updates: UpdateInfo[] = []
   for (const entry of catalogue.extensions) {
     const installed = lock.extensions[entry.id]
     if (!installed || installed.pinned) continue
+    if (blockOf(blocked, entry.id, entry.repo) || blockOf(blocked, entry.id, installed.source)) continue
     const offer = chooseVersion(entry, level)
     if (offer && compareVersions(offer.version, installed.version) > 0)
       updates.push({ id: entry.id, from: installed.version, to: offer })

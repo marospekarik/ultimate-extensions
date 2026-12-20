@@ -131,6 +131,19 @@ test('updates skip pins, current and incompatible versions', () => {
   assert.deepEqual(selectUpdates(catalogue, lock, 2).map((u) => u.id), ['a', 'd'])
 })
 
+test('a blocked extension is never an update', () => {
+  const catalogue: Catalogue = {
+    schema: 1,
+    generatedAt: '',
+    compat,
+    extensions: [entry('a', [version('1.1.0', '>=1')]), entry('b', [version('1.1.0', '>=1')])],
+  }
+  const lock: Lock = { version: 1, extensions: { a: own('1.0.0'), b: own('1.0.0') } }
+  const block = (type: BlockEntry['type'], value: string): BlockEntry => ({ type, value, reason: 'r', note: 'n', blockedAt: 'd' })
+  assert.deepEqual(selectUpdates(catalogue, lock, 1, [block('id', 'a')]).map((u) => u.id), ['b'])
+  assert.deepEqual(selectUpdates(catalogue, lock, 1, [block('owner', 'A')]).map((u) => u.id), [])
+})
+
 test('stats beside the catalogue', () => {
   assert.equal(statsSource('https://x.dev/catalogue/v1.json'), 'https://x.dev/stats.json')
   assert.equal(statsSource('/tmp/c/catalogue/v1.json'), '/tmp/c/stats.json')
