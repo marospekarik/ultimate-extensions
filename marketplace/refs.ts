@@ -39,11 +39,12 @@ export type InstallResult =
   | { status: 'done'; version: string }
   | { status: 'trust'; author: string }
   | { status: 'consent' }
-export type UpdateResult = { status: 'done'; version: string } | { status: 'consent' }
+  | { status: 'fork'; fork: string }
+export type UpdateResult = { status: 'done'; version: string } | { status: 'consent' } | { status: 'fork'; fork: string }
 
 export const ViewAction = actionRef<{ refresh?: boolean } | null, ViewOrSetup>('marketplace', 'view')
-export const InstallAction = actionRef<{ id: string; trust?: boolean; count?: boolean }, InstallResult>('marketplace', 'install')
-export const UpdateAction = actionRef<{ id: string; count?: boolean }, UpdateResult>('marketplace', 'update')
+export const InstallAction = actionRef<{ id: string; trust?: boolean; count?: boolean; forkOk?: boolean }, InstallResult>('marketplace', 'install')
+export const UpdateAction = actionRef<{ id: string; count?: boolean; forkOk?: boolean }, UpdateResult>('marketplace', 'update')
 export const UninstallAction = actionRef<{ id: string }, null>('marketplace', 'uninstall')
 export const PinAction = actionRef<{ id: string; pinned: boolean }, null>('marketplace', 'pin')
 export const SetCountAction = actionRef<{ count: boolean }, null>('marketplace', 'setCount')

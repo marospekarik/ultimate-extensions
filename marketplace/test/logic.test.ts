@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   badgeOf,
+  remotesName,
   readCompat,
   blockOf,
   blockedSource,
@@ -204,4 +205,14 @@ test('a clash installs into its own folder name, and only one of two same-named 
   assert.throws(() => checkTarget('hello', none, bobs, true), /holds bob-hello/)
   assert.equal(lockFolder(bobs, 'bob-hello'), 'hello')
   assert.throws(() => checkTarget('bob-agent', new Set(['agent']), { version: 1, extensions: {} }, false, 'agent'), /built-in/)
+})
+
+test('remotesName matches a fork in https and ssh remote URLs', () => {
+  assert.equal(remotesName(['https://github.com/Foo/Ultimate.git'], 'foo/ultimate'), true)
+  assert.equal(remotesName(['git@github.com:foo/ultimate.git'], 'Foo/Ultimate'), true)
+  assert.equal(remotesName(['https://github.com/foo/ultimate'], 'foo/ultimate'), true)
+  assert.equal(remotesName(['https://github.com/other/x.git', 'ssh://git@github.com/foo/ultimate.git'], 'foo/ultimate'), true)
+  assert.equal(remotesName(['https://github.com/foo/ultimate-x.git'], 'foo/ultimate'), false)
+  assert.equal(remotesName(['https://github.com/bar/foo/ultimate.git'], 'foo/ultimate'), false)
+  assert.equal(remotesName([], 'foo/ultimate'), false)
 })

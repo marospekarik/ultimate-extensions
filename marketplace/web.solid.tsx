@@ -58,6 +58,9 @@ function Section(props: { title: string; children: JSX.Element }) {
   )
 }
 
+/** The fork the offered version (else the entry) was built for. */
+const forkOf = (row: Row) => row.offer?.fork ?? row.entry.fork
+
 const label = (id: string) => id.replace(/-/g, ' ')
 
 // ── The list ──
@@ -85,6 +88,9 @@ function Card(props: { row: Row; onOpen: () => void }) {
         </Show>
         <Show when={props.row.badge.tone !== 'success'}>
           <Tag tone={props.row.badge.tone}>{props.row.badge.label}</Tag>
+        </Show>
+        <Show when={forkOf(props.row)}>
+          <Tag>fork · not checked</Tag>
         </Show>
         <span class="ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground">
           {props.row.installed?.version ?? entry().latest}
@@ -185,6 +191,41 @@ function TrustDialog(props: { author: string | null; busy: boolean; onCancel: ()
   )
 }
 
+function ForkDialog(props: {
+  fork: { fork: string; kind: 'install' | 'update' } | null
+  busy: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const verb = () => (props.fork?.kind === 'update' ? 'Update' : 'Install')
+  return (
+    <Dialog onOpenChange={(open) => !open && !props.busy && props.onCancel()} open={props.fork !== null}>
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle class="text-[15px]">Built for {props.fork?.fork}</DialogTitle>
+          <DialogDescription class="text-[13px]">
+            This extension is built for {props.fork?.fork}. Your Ultimate does not track that fork, so it may not load.{' '}
+            {verb()} anyway?
+          </DialogDescription>
+        </DialogHeader>
+        <div class="flex justify-end gap-2">
+          <Button disabled={props.busy} onClick={props.onCancel} size="sm" variant="ghost">
+            Cancel
+          </Button>
+          <Button
+            data-agent-confirm="Installs code that was not checked against this Ultimate. It runs with your full rights."
+            disabled={props.busy}
+            onClick={props.onConfirm}
+            size="sm"
+          >
+            {props.busy ? 'Working…' : `${verb()} anyway`}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function BlockNote(props: { row: Row }) {
   return (
     <Show when={props.row.blocked}>
@@ -251,7 +292,11 @@ function Detail(props: {
   const [error, setError] = createSignal<string | null>(null)
   const [trust, setTrust] = createSignal<string | null>(null)
   // The consent dialog asks once; `trusted` carries the trust answer across it.
-  const [consent, setConsent] = createSignal<{ kind: 'install' | 'update'; trusted: boolean } | null>(null)
+  // `forkOk` carries the fork answer the same way.
+  const [consent, setConsent] = createSignal<{ kind: 'install' | 'update'; trusted: boolean; forkOk: boolean } | null>(null)
+  // The fork answer a later trust step reuses.
+  const [trustForkOk, setTrustForkOk] = createSignal(false)
+  const [fork, setFork] = createSignal<{ fork: string; kind: 'install' | 'update' } | null>(null)
   const act = async (what: string, call: () => Promise<string | null>) => {
     setBusy(what)
     setError(null)
@@ -264,26 +309,35 @@ function Detail(props: {
       setBusy(null)
     }
   }
-  const install = (trusted: boolean, count?: boolean) =>
+  const install = (trusted: boolean, count?: boolean, forkOk = false) =>
     act('install', async () => {
-      const result = await api.action(InstallAction, { id: entry().id, trust: trusted, count })
+      const result = await api.action(InstallAction, { id: entry().id, trust: trusted, count, forkOk })
+      if (result.status === 'fork') {
+        setFork({ fork: result.fork, kind: 'install' })
+        return null
+      }
       if (result.status === 'trust') {
+        setTrustForkOk(forkOk)
         setTrust(result.author)
         return null
       }
       if (result.status === 'consent') {
         setTrust(null)
-        setConsent({ kind: 'install', trusted })
+        setConsent({ kind: 'install', trusted, forkOk })
         return null
       }
       setTrust(null)
       return `Installed ${entry().name} ${result.version}. It is on now.`
     })
-  const update = (to: string, count?: boolean) =>
+  const update = (to: string, count?: boolean, forkOk = false) =>
     act('update', async () => {
-      const result = await api.action(UpdateAction, { id: entry().id, count })
+      const result = await api.action(UpdateAction, { id: entry().id, count, forkOk })
+      if (result.status === 'fork') {
+        setFork({ fork: result.fork, kind: 'update' })
+        return null
+      }
       if (result.status === 'consent') {
-        setConsent({ kind: 'update', trusted: false })
+        setConsent({ kind: 'update', trusted: false, forkOk })
         return null
       }
       return `Updated ${entry().name} to ${to}.`
@@ -293,8 +347,16 @@ function Detail(props: {
     const asked = consent()
     setConsent(null)
     if (!asked) return
-    if (asked.kind === 'update') await update(props.row.offer?.version ?? '', count)
-    else await install(asked.trusted, count)
+    if (asked.kind === 'update') await update(props.row.offer?.version ?? '', count, asked.forkOk)
+    else await install(asked.trusted, count, asked.forkOk)
+    props.onSettled()
+  }
+  const confirmFork = async () => {
+    const asked = fork()
+    setFork(null)
+    if (!asked) return
+    if (asked.kind === 'update') await update(props.row.offer?.version ?? '', undefined, true)
+    else await install(false, undefined, true)
     props.onSettled()
   }
   return (
@@ -348,6 +410,19 @@ function Detail(props: {
               ? `works with your Ultimate ${props.ultimate} (API level ${props.level})`
               : `not compatible with your Ultimate ${props.ultimate} (API level ${props.level})`}
           </p>
+          <Show when={forkOf(props.row)}>
+            {(fork) => (
+              <>
+                <p class="mt-1.5">
+                  <Tag>Built for {fork()} · not checked</Tag>
+                </p>
+                <p class="mt-1 text-[12px] text-muted-foreground">
+                  Not checked: the registry checked the archive, the license and the block list. It did not type-check the code
+                  against any Ultimate.
+                </p>
+              </>
+            )}
+          </Show>
           <CompatNote row={props.row} />
         </div>
       </div>
@@ -469,11 +544,12 @@ function Detail(props: {
         </Show>
       </Section>
       <ConsentDialog busy={busy() !== null} onAnswer={answer} open={consent() !== null} />
+      <ForkDialog busy={busy() !== null} fork={fork()} onCancel={() => setFork(null)} onConfirm={() => void confirmFork()} />
       <TrustDialog
         author={trust()}
         busy={busy() === 'install'}
         onCancel={() => setTrust(null)}
-        onTrust={() => void install(true)}
+        onTrust={() => void install(true, undefined, trustForkOk())}
       />
     </>
   )

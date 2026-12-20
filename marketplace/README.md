@@ -10,6 +10,8 @@ The **Market** surface lists the catalogue with search, a category filter and th
 - Two authors can use the same id. The first keeps it. A later one is listed as `<owner>-<id>`. The lock file and the install count use that name. It still installs into `~/.ultimate/extensions/<id>/`, because Ultimate loads an extension only from a folder with its own name. So only one of the two can be installed at a time.
 - An extension without `ultimate.json` is fine: the registry infers it. Its permissions show as "Detected from the code", not "Declared".
 
+- An extension can be **built for a fork** of Ultimate (`fork` in the catalogue). It shows a "not checked" tag, and Install or Update asks first when none of your git remotes names that fork.
+
 Listings are not reviewed. Extensions run with your full rights.
 
 The catalogue URL is a user setting: `{ "marketplace": { "catalogue": "https://…/catalogue/v1.json" } }` in `~/.ultimate/settings.json` (an absolute path or a `file://` URL works too). The default is `https://ultimate-extensions.pages.dev/catalogue/v1.json`; `stats.json` is read from the same base. The last good copy is cached and shown with its fetch time.

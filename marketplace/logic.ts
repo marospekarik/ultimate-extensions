@@ -11,6 +11,8 @@ export type CatalogueVersion = {
   sha256: string
   size?: number
   publishedAt?: string
+  /** "owner/repo" of an Ultimate fork this version was built for. It was not type-checked. */
+  fork?: string
 }
 
 export type CatalogueEntry = {
@@ -32,8 +34,20 @@ export type CatalogueEntry = {
   readme?: string
   createdAt?: string
   updatedAt?: string
+  /** "owner/repo" of an Ultimate fork the extension was built for. */
+  fork?: string
   latest: string
   versions: CatalogueVersion[]
+}
+
+/** True when any git remote URL names the fork repo ("owner/repo"). Handles https and ssh URLs, with or without .git. */
+export function remotesName(remoteUrls: string[], fork: string): boolean {
+  const want = fork.trim().replace(/\.git$/i, '').toLowerCase()
+  if (!want) return false
+  return remoteUrls.some((url) => {
+    const match = /github\.com[:/]+([^/\s]+\/[^/\s]+?)(?:\.git)?\/?\s*$/i.exec(url.trim())
+    return match?.[1]?.toLowerCase() === want
+  })
 }
 
 export type Compat = { levels: { level: number; from: string }[]; pinned?: string }

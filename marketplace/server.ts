@@ -26,6 +26,7 @@ import {
   lockText,
   owns,
   readLock,
+  remotesName,
   selectUpdates,
   statsSource,
   trustedAuthors,
@@ -348,6 +349,26 @@ async function refuseBlocked(ctx: Ctx, id: string) {
   if (hit) throw new Error(`${id} is blocked: ${hit.reason}. It cannot be installed.`)
 }
 
+/** All git remote URLs of the Ultimate checkout. No git or an error gives an empty list, so the Market asks. */
+async function remoteUrls(ctx: Ctx): Promise<string[]> {
+  try {
+    const { stdout } = await run('git', ['-C', ctx.host.ultimateRoot, 'remote', '-v'], { timeout: 5_000 })
+    return stdout
+      .split('\n')
+      .map((line) => line.split(/\s+/)[1] ?? '')
+      .filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+/** The fork to confirm: the offered version's fork, else the entry's. Null when none, the user said yes, or a remote names it. */
+async function forkToConfirm(ctx: Ctx, args: unknown, entry: CatalogueEntry, version: CatalogueVersion): Promise<string | null> {
+  const fork = version.fork ?? entry.fork
+  if (!fork || (args as { forkOk?: boolean } | null)?.forkOk === true) return null
+  return remotesName(await remoteUrls(ctx), fork) ? null : fork
+}
+
 /** Save the user's answer when given. Returns false when the setting is still unset and nobody answered. */
 function settleConsent(ctx: Ctx, args: unknown): boolean {
   const path = settingsPath(ctx.host.userHome)
@@ -403,8 +424,10 @@ export const actions = {
     serial(async () => {
       const id = idOf(args)
       await refuseBlocked(ctx, id)
-      if (!settleConsent(ctx, args)) return { status: 'consent' }
       const { entry, version } = await find(ctx, id)
+      const fork = await forkToConfirm(ctx, args, entry, version)
+      if (fork) return { status: 'fork', fork }
+      if (!settleConsent(ctx, args)) return { status: 'consent' }
       const lock = readLock(lockPath(ctx.host.userHome))
       if (!(args as { trust?: boolean }).trust && !trustedAuthors(lock).has(entry.repo.split('/')[0]!.toLowerCase()))
         return { status: 'trust', author: entry.author.login }
@@ -417,12 +440,14 @@ export const actions = {
     serial(async () => {
       const id = idOf(args)
       await refuseBlocked(ctx, id)
-      if (!settleConsent(ctx, args)) return { status: 'consent' }
       const lock = readLock(lockPath(ctx.host.userHome))
       const own = lock.extensions[id]
       if (!own) throw new Error(`${id} was not installed by the marketplace.`)
       const { entry, version } = await find(ctx, id)
       if (version.version === own.version) throw new Error(`${id} is up to date.`)
+      const fork = await forkToConfirm(ctx, args, entry, version)
+      if (fork) return { status: 'fork', fork }
+      if (!settleConsent(ctx, args)) return { status: 'consent' }
       await put(ctx, entry, version, own, false)
       ping(ctx, id, version.version, 'update')
       return { status: 'done', version: version.version }
