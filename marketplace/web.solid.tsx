@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { ArrowLeftIcon, CheckIcon, PackageIcon, PinIcon, RefreshCwIcon, ShieldAlertIcon } from '@lucide/solid'
+import { ArrowLeftIcon, ArrowUpIcon, CheckIcon, LoaderCircleIcon, PackageIcon, PinIcon, RefreshCwIcon, ShieldAlertIcon } from '@lucide/solid'
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { Button } from '@/components/ui/button.solid.tsx'
@@ -65,12 +65,13 @@ const label = (id: string) => id.replace(/-/g, ' ')
 
 // ── The list ──
 
-function Card(props: { row: Row; onOpen: () => void }) {
+function Card(props: { row: Row; onOpen: () => void; onUpdate: () => void; updating: boolean; running: boolean }) {
   const entry = () => props.row.entry
   return (
+    <div class="flex items-start border-b border-border/50 hover:bg-accent/60">
     <Button
       aria-label={`Open ${entry().name}`}
-      class="block h-auto w-full rounded-none border-b border-border/50 px-4 py-2.5 text-left font-normal whitespace-normal hover:bg-accent/60 pointer-coarse:py-3.5"
+      class="block h-auto min-w-0 flex-1 rounded-none px-4 py-2.5 text-left font-normal whitespace-normal pointer-coarse:py-3.5"
       onClick={props.onOpen}
       size={null}
       variant={null}
@@ -80,10 +81,14 @@ function Card(props: { row: Row; onOpen: () => void }) {
         <Show when={props.row.blocked}>
           <Tag tone="danger">Blocked</Tag>
         </Show>
-        <Show when={props.row.update}>
-          <Tag tone="warning">update</Tag>
+        <Show when={props.row.update && props.row.offer}>
+          {(offer) => (
+            <Tag tone="warning">
+              <ArrowUpIcon class="-mt-px inline size-2.5" /> {offer().version}
+            </Tag>
+          )}
         </Show>
-        <Show when={props.row.installed}>
+        <Show when={!props.row.update && props.row.installed}>
           {(own) => <Tag tone="success">{own().pinned ? 'pinned' : 'installed'}</Tag>}
         </Show>
         <Show when={props.row.badge.tone !== 'success'}>
@@ -92,9 +97,11 @@ function Card(props: { row: Row; onOpen: () => void }) {
         <Show when={forkOf(props.row)}>
           <Tag>fork · not checked</Tag>
         </Show>
-        <span class="ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground">
-          {props.row.installed?.version ?? entry().latest}
-        </span>
+        <Show when={!props.row.update}>
+          <span class="ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground">
+            {props.row.installed?.version ?? entry().latest}
+          </span>
+        </Show>
       </span>
       <span class="mt-0.5 line-clamp-2 block text-[12px] leading-snug text-muted-foreground">{entry().description}</span>
       <span class="mt-1 flex gap-2 font-mono text-[10.5px] text-muted-foreground/70">
@@ -112,6 +119,105 @@ function Card(props: { row: Row; onOpen: () => void }) {
         </Show>
       </span>
     </Button>
+    <Show when={props.row.update}>
+      <Button
+        aria-label={`Update ${entry().name}`}
+        class="mt-2 mr-3 shrink-0 pointer-coarse:mt-3"
+        disabled={props.running}
+        onClick={props.onUpdate}
+        size="xs"
+        variant="outline"
+      >
+        {props.updating ? 'Updating…' : 'Update'}
+      </Button>
+    </Show>
+    </div>
+  )
+}
+
+/** What one update run did. `confirm` waits for the user's "Update anyway?" on the detail page. */
+type Outcome = { updated: string[]; failed: { id: string; name: string; message: string }[]; confirm: { id: string; name: string }[] }
+
+function UpdateStrip(props: {
+  count: number
+  run: { done: number; total: number; name: string } | null
+  outcome: Outcome | null
+  onUpdateAll: () => void
+  onOpen: (id: string) => void
+  onClose: () => void
+}) {
+  const summary = (o: Outcome) =>
+    [
+      o.updated.length && `Updated ${o.updated.length}`,
+      o.failed.length && `${o.failed.length} failed`,
+      o.confirm.length && `${o.confirm.length} needs your confirm`,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  return (
+    <div class="space-y-1.5 border-b border-border/50 px-3 py-2">
+      <Show when={props.run || props.count > 0}>
+        <div class="flex items-center gap-2 rounded-md border border-warning/40 bg-warning/5 py-1 pr-1 pl-2.5 text-[12.5px] text-warning">
+          <Show
+            fallback={
+              <>
+                <span>
+                  {props.count} {props.count === 1 ? 'update' : 'updates'} available
+                </span>
+                <Button class="ml-auto" onClick={props.onUpdateAll} size="xs">
+                  Update all
+                </Button>
+              </>
+            }
+            when={props.run}
+          >
+            {(run) => (
+              <span class="flex min-w-0 items-center gap-2 py-0.5">
+                <LoaderCircleIcon class="size-3.5 shrink-0 animate-spin" />
+                <span class="truncate">
+                  Updating {run().done + 1} of {run().total} · {run().name}
+                </span>
+              </span>
+            )}
+          </Show>
+        </div>
+      </Show>
+      <Show when={props.outcome}>
+        {(o) => (
+          <div class="text-[12px]">
+            <p class="flex items-center gap-2">
+              <Show when={!o().failed.length && !o().confirm.length}>
+                <CheckIcon class="size-3.5 text-success" />
+              </Show>
+              <span>{summary(o()) || 'Nothing to update.'}</span>
+              <Button class="ml-auto text-muted-foreground" onClick={props.onClose} size="xs" variant="ghost">
+                Hide
+              </Button>
+            </p>
+            <For each={o().failed}>
+              {(f) => (
+                <p class="mt-1 text-destructive">
+                  <button class="font-medium underline-offset-2 hover:underline" onClick={() => props.onOpen(f.id)} type="button">
+                    {f.name}
+                  </button>
+                  : {f.message}
+                </p>
+              )}
+            </For>
+            <For each={o().confirm}>
+              {(c) => (
+                <p class="mt-1 text-muted-foreground">
+                  <button class="font-medium text-foreground underline-offset-2 hover:underline" onClick={() => props.onOpen(c.id)} type="button">
+                    {c.name}
+                  </button>{' '}
+                  is built for a fork. Open it to update it.
+                </p>
+              )}
+            </For>
+          </div>
+        )}
+      </Show>
+    </div>
   )
 }
 
@@ -571,6 +677,10 @@ function Marketplace() {
   const [category, setCategory] = createSignal('')
   const [done, setDone] = createSignal<string | null>(null)
   const [refreshing, setRefreshing] = createSignal(false)
+  const [run, setRun] = createSignal<{ done: number; total: number; id: string; name: string } | null>(null)
+  const [outcome, setOutcome] = createSignal<Outcome | null>(null)
+  // The ids an update run waits to start until the install count question has its answer.
+  const [askCount, setAskCount] = createSignal<string[] | null>(null)
   const viewport = useViewport()
   const phone = () => viewport() === 'phone'
   const now = useNow(60_000)
@@ -610,6 +720,36 @@ function Marketplace() {
     await api.action(SetCountAction, { count })
     await list.refetch()
   }
+  // One update after another: the server runs one change at a time anyway. A failure or a fork confirm does not stop the rest.
+  const runUpdates = async (ids: string[]) => {
+    if (run()) return
+    if (ok()?.countInstalls === null) return setAskCount(ids)
+    const result: Outcome = { updated: [], failed: [], confirm: [] }
+    setOutcome(null)
+    for (const [index, id] of ids.entries()) {
+      const name = rows().find((row) => row.entry.id === id)?.entry.name ?? id
+      setRun({ done: index, total: ids.length, id, name })
+      try {
+        const answer = await api.action(UpdateAction, { id })
+        if (answer.status === 'done') result.updated.push(name)
+        else if (answer.status === 'fork') result.confirm.push({ id, name })
+        else result.failed.push({ id, name, message: 'The install count question has no answer.' })
+      } catch (caught) {
+        result.failed.push({ id, name, message: errorMessage(caught) })
+      }
+      void list.refetch()
+    }
+    setRun(null)
+    setOutcome(result)
+    await list.refetch()
+  }
+  const answerCount = async (count: boolean) => {
+    const ids = askCount()
+    setAskCount(null)
+    await setCount(count)
+    if (ids) await runUpdates(ids)
+  }
+  const updateAll = () => void runUpdates(rows().filter((row) => row.update).map((row) => row.entry.id))
   const open = (id: string | null) => {
     setDone(null)
     setSelected(id)
@@ -695,10 +835,28 @@ function Marketplace() {
                         <p class="text-[11.5px] text-warning">Showing the last good copy. {data().stale}</p>
                       </Show>
                     </div>
+                    <Show when={tab() !== 'installed' && (updates() > 0 || run() || outcome())}>
+                      <UpdateStrip
+                        count={updates()}
+                        onClose={() => setOutcome(null)}
+                        onOpen={(id) => open(id)}
+                        onUpdateAll={updateAll}
+                        outcome={outcome()}
+                        run={run()}
+                      />
+                    </Show>
                     <div class="min-h-0 flex-1 overflow-y-auto">
                       <Show fallback={<Quiet>Nothing matches.</Quiet>} when={shown().length}>
                         <For each={shown()} keyed={(row) => row.entry.id}>
-                          {(row) => <Card onOpen={() => open(row().entry.id)} row={row()} />}
+                          {(row) => (
+                            <Card
+                              onOpen={() => open(row().entry.id)}
+                              onUpdate={() => void runUpdates([row().entry.id])}
+                              row={row()}
+                              running={run() !== null}
+                              updating={run()?.id === row().entry.id}
+                            />
+                          )}
                         </For>
                       </Show>
                     </div>
@@ -751,6 +909,7 @@ function Marketplace() {
         </Show>
       </div>
       <StatusLine />
+      <ConsentDialog busy={false} onAnswer={(count) => void answerCount(count)} open={askCount() !== null} />
     </>
   )
 }

@@ -181,9 +181,9 @@ async function view(ctx: Ctx, refresh: boolean): Promise<ViewOrSetup> {
   const version = ultimateVersion(ctx)
   const level = levelOf(version, cache.catalogue.compat)
   const lock = readLock(lockPath(ctx.host.userHome))
-  const updates = new Set(selectUpdates(cache.catalogue, lock, level).map((u) => u.id))
-  const report = cache.compat ? readCompat(cache.compat) : null
   const blocked = cache.blocked ?? []
+  const updates = new Set(selectUpdates(cache.catalogue, lock, level, blocked).map((u) => u.id))
+  const report = cache.compat ? readCompat(cache.compat) : null
   const rows: Row[] = cache.catalogue.extensions.map((entry) => {
     const own = lock.extensions[entry.id]
     const offer = chooseVersion(entry, level)
