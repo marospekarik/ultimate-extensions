@@ -1,3 +1,11 @@
 node_modules/
 *.log
 .wrangler/
+dist/
+.dev.vars
+.env
+.env.*
+*.sqlite
+*.sqlite3
+*.db
+cf.json

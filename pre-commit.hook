@@ -1,0 +1,15 @@
+#!/bin/sh
+# Install: ln -sf ../../pre-commit.hook .git/hooks/pre-commit (all worktrees share it).
+# Refuses build output, local state, secrets and files over 1 MB.
+bad=$(git diff --cached --name-only --diff-filter=ACMR | while IFS= read -r f; do
+  case "/$f" in
+    */.wrangler/*|*/dist/*|*/node_modules/*|*/.dev.vars|*/.env|*/.env.*|*.sqlite|*.sqlite3|*.db|*/cf.json) echo "$f"; continue ;;
+  esac
+  size=$(git cat-file -s ":$f" 2>/dev/null || echo 0)
+  [ "$size" -gt 1048576 ] && echo "$f (over 1 MB)"
+done)
+[ -z "$bad" ] && exit 0
+echo "pre-commit: these staged files must not be committed:" >&2
+echo "$bad" | sed 's/^/  /' >&2
+echo "Unstage each one (git restore --staged <file>) and add its pattern to .gitignore." >&2
+exit 1

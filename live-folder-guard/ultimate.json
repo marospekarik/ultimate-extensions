@@ -1,0 +1,9 @@
+{
+  "id": "live-folder-guard",
+  "name": "Live folder guard",
+  "description": "Refuses write and edit calls into the live ~/.ultimate/extensions folder, so personal extensions change in a worktree.",
+  "version": "1.0.0",
+  "sdk": ">=1",
+  "category": "workflow",
+  "license": "Apache-2.0"
+}
