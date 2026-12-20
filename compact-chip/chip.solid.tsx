@@ -22,8 +22,11 @@ function useNudge(conversation: () => ConversationId | undefined) {
 function Menu(props: { conversation: ConversationId; prompt: NonNullable<ReturnType<ReturnType<typeof useNudge>['prompt']>>; phone?: boolean }) {
   return (
     <PopoverContent
-      align={props.phone ? 'start' : 'start'}
-      class={cn('w-80 max-w-[calc(100vw-1rem)] p-0', props.phone && '[&_[data-prompt-bar]_button]:min-h-11 [&_[data-prompt-bar]_button]:min-w-11')}
+      align="start"
+      class={cn(
+        'w-96 max-w-[calc(100vw-1rem)] p-0 [&_[data-prompt-bar]]:border-0',
+        props.phone && '[&_[data-prompt-bar]_button]:min-h-11 [&_[data-prompt-bar]_button]:min-w-11',
+      )}
       side={props.phone ? 'bottom' : 'right'}
     >
       <PromptBar conversation={props.conversation} prompt={props.prompt} />
@@ -67,7 +70,7 @@ export function PhoneChip() {
         <Popover>
           <PopoverTrigger
             aria-label={`@ultimate's context is at ${percent()}%: compact`}
-            class="-my-2 flex h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-full px-2 font-mono text-warning outline-none focus-visible:ring-1 focus-visible:ring-ring lg:hidden"
+            class="flex h-full min-h-7 min-w-14 shrink-0 items-center justify-center gap-1 rounded-full px-2 font-mono text-warning outline-none focus-visible:ring-1 focus-visible:ring-ring lg:hidden"
             data-compact-chip="phone"
           >
             <span class="flex items-center gap-1 rounded-full bg-warning/15 px-1.5 py-0.5">
