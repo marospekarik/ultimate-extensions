@@ -24,19 +24,27 @@ const CSS = `
 }
 `
 
+const coarse = window.matchMedia('(pointer: coarse)')
+const wide = window.matchMedia('(width >= 45rem)')
+const currentDevice = () => deviceClass(coarse.matches, wide.matches)
+
 const saved = () => {
   const value = Number(localStorage.getItem(KEY))
   return validSize(value) ? value : undefined
 }
 
+const COOKIE = 'ultimate.font-size'
+const YEAR_S = 365 * 24 * 60 * 60
+const DEFAULTS = { phone: 17, tablet: 18, desktop: undefined }
+
 const apply = (size: number | undefined) => {
   if (size) document.documentElement.style.fontSize = `${size}px`
   else document.documentElement.style.removeProperty('font-size')
+  const shown = size ?? DEFAULTS[currentDevice()]
+  document.cookie = shown
+    ? `${COOKIE}=${shown}; path=/; max-age=${YEAR_S}; samesite=lax`
+    : `${COOKIE}=; path=/; max-age=0`
 }
-
-const coarse = window.matchMedia('(pointer: coarse)')
-const wide = window.matchMedia('(width >= 45rem)')
-const currentDevice = () => deviceClass(coarse.matches, wide.matches)
 
 function TextSizeDialog() {
   const [open, setOpen] = useDialog(dialogId)
