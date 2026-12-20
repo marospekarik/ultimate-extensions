@@ -23,6 +23,7 @@ export type AcpSession = {
   sessionId?: string
   caller?: ConversationId
   skipPermissions?: boolean
+  model?: string
   status: 'connecting' | 'idle' | 'running' | 'offline' | 'error'
   turnTask?: TaskId
   config: ConfigOption[]

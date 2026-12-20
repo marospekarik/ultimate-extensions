@@ -7,6 +7,8 @@ export type AcpStart = {
   caller: ConversationId
   skipPermissions: boolean
   title?: string
+  /** An `agy models` id, such as `gemini-4-neon-high`; the session keeps it, also after a reload. */
+  model?: string
 }
 /** The ACP stop reason, streamed answer, optional error and total tokens reported for the turn. */
 export type AcpTurnResult = {

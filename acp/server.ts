@@ -344,10 +344,18 @@ export function makeClient(host: ExtensionHost) {
     }
     const conversation = await host.harness().conversation(id, context)
     const cwd = (await conversation?.agent(context))?.cwd ?? host.projectRoot
-    const { sessionId: previous, skipPermissions } = await commit(async (tx) => {
+    const {
+      sessionId: previous,
+      skipPermissions,
+      model,
+    } = await commit(async (tx) => {
       await admit(tx, id)
       const state = await tx.doc(Session, id)
-      return { sessionId: state.sessionId, skipPermissions: state.skipPermissions }
+      return {
+        sessionId: state.sessionId,
+        skipPermissions: state.skipPermissions,
+        model: state.model,
+      }
     })
     const mcp = await openMcp(
       host,
@@ -490,6 +498,15 @@ export function makeClient(host: ExtensionHost) {
         )
         agent.sessionId = text(session, 'sessionId')
       }
+      if (model)
+        await rpc
+          .request('session/set_model', { sessionId: agent.sessionId!, modelId: model })
+          .catch((error: unknown) => {
+            throw new Error(
+              `Antigravity cannot use model ${model}: ${errorText(error)}. Run \`agy models\` for the model ids.`,
+              { cause: error },
+            )
+          })
       if (agent.stopping || live.get(id) !== agent) throw new Error(offline)
       await commit(async (tx) => {
         await admit(tx, id)
@@ -517,6 +534,7 @@ export function makeClient(host: ExtensionHost) {
     skipPermissions,
     isolated,
     title,
+    model,
   }: Partial<AcpStart> & { cwd: string; isolated?: boolean }) {
     const tools = await offered(
       host.harness(),
@@ -556,6 +574,7 @@ export function makeClient(host: ExtensionHost) {
         status: 'connecting',
         config: [],
         ...(caller === undefined ? {} : { caller, skipPermissions }),
+        ...(model ? { model } : {}),
       } satisfies AcpSession)
       await beginTurn(tx, created)
       if (isolated) await workspaces.create(tx, created, cwd)

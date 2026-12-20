@@ -22,7 +22,13 @@ import type { AntigravityResult as Result } from './refs.ts'
 const telemetry =
   "Antigravity's telemetry is an account setting (agy's /config); while it is on, Google may use the task and the code agy reads for training."
 
-type Input = { task: string; cwd: string; conversation?: ConversationId; caller: ConversationId }
+type Input = {
+  task: string
+  cwd: string
+  conversation?: ConversationId
+  model?: string
+  caller: ConversationId
+}
 type State = { phase: 'run'; conversation?: ConversationId } | { phase: 'deliver'; result: Result }
 
 const content = (result: Result) =>
@@ -85,7 +91,13 @@ export default function antigravity(host: Pick<ExtensionHost, 'need'>) {
         try {
           if (conversation === undefined) {
             conversation = await acp.start(
-              { cwd, caller, skipPermissions: true, title: shortTitle(input.task) },
+              {
+                cwd,
+                caller,
+                skipPermissions: true,
+                title: shortTitle(input.task),
+                ...(input.model ? { model: input.model } : {}),
+              },
               runtime.signal,
             )
             const id = conversation
@@ -142,16 +154,26 @@ export default function antigravity(host: Pick<ExtensionHost, 'need'>) {
   const tool = defineTool({
     name: 'antigravity',
     deferred: true,
-    description: `Hand a whole task to Google's Antigravity agent through \`agy acp\` in your working directory, with Antigravity's tool permissions skipped. It gets its own tools and your eligible Ultimate tools over MCP. No system prompt or transcript is passed, so make the task self-contained. The tool returns at once; the status, answer and Ultimate conversation id arrive as your next input. Set wait: true to wait for the outcome or a steer. Pass conversation to continue an earlier Antigravity conversation you started. A restart stops the turn and never repeats the prompt. Call from a worktree when Antigravity should change files. ${telemetry}`,
+    description: `Hand a whole task to Google's Antigravity agent through \`agy acp\` in your working directory, with Antigravity's tool permissions skipped. It gets its own tools and your eligible Ultimate tools over MCP. No system prompt or transcript is passed, so make the task self-contained. The tool returns at once; the status, answer and Ultimate conversation id arrive as your next input. Set wait: true to wait for the outcome or a steer. Pass model (an \`agy models\` id such as gemini-4-neon-high) to pick the model and its effort; without it agy uses its default. Pass conversation to continue an earlier Antigravity conversation you started; it keeps the model it started with. A restart stops the turn and never repeats the prompt. Call from a worktree when Antigravity should change files. ${telemetry}`,
     parameters: obj({
       task: str({ description: 'The task for agy, self-contained' }),
       conversation: opt(
         int({ minimum: 1, description: 'The Ultimate ACP conversation id to continue' }),
       ),
+      model: opt(
+        str({
+          description:
+            'An `agy models` id, such as gemini-4-neon-high; only for a new conversation',
+        }),
+      ),
       wait: opt(bool({ description: 'Block until the run ends or a steering message arrives' })),
     }),
-    async execute({ task: text, conversation, wait }, api, context) {
+    async execute({ task: text, conversation, model, wait }, api, context) {
       if (!text.trim()) throw new Error('Give agy a task')
+      if (model !== undefined && conversation !== undefined)
+        throw new Error(
+          `Antigravity conversation #${conversation} keeps the model it started with: leave out model, or start a new conversation without conversation to use ${model}`,
+        )
       if (!api.env) throw new Error('No execution environment is configured')
       const caller = api.conversationId
       const task = await api.commit(async (tx) => {
@@ -161,6 +183,7 @@ export default function antigravity(host: Pick<ExtensionHost, 'need'>) {
             task: text,
             cwd: api.env!.cwd,
             caller,
+            ...(model?.trim() ? { model: model.trim() } : {}),
             ...(conversation === undefined
               ? {}
               : { conversation: parseConversationId(conversation) }),
