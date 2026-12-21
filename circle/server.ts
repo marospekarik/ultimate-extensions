@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { defineExtension, GenerationTask, hook, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
@@ -10,13 +10,17 @@ import type { ActionContext } from '@/../../server/actions.ts'
 import { every, retryAfter } from '@/../../lib/timers.shared.ts'
 import { imagesOf } from '@/../../lib/entries.shared.ts'
 import { readSettings, updateSettings } from '@/../../lib/settings.ts'
+import { updateJson, writeTextAtomically } from '@/../../lib/json-file.ts'
+import { isMissing } from '@/../../lib/errors.shared.ts'
+import { acquireLock } from '@/../../lib/lock.ts'
 import { CircleChanged } from './refs.ts'
+import { inviteCode, parseInvite } from './invite.ts'
 import { Messages, MessagesApi } from '@/../../extensions/messages/api.ts'
 import type { Message } from '@/../../extensions/messages/api.ts'
 import { ConversationsApi } from '@/../../extensions/conversations/api.ts'
 import { aadOf, fingerprint, memberChain, newKeys, open, seal, signatureOk, signWire } from './crypto.ts'
 import type { Keys } from './crypto.ts'
-import { CARD_ID, circleInput, idOf, parseAnswerBody, parseShareBody, parseWire, RULES, ruleMet } from './records.ts'
+import { answersWrong, BRIEF_MAX, CARD_ID, circleInput, deviceUrlOk, GROUP, idOf, limited, NOTE_MAX, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, ruleMet, signedBytes } from './records.ts'
 import type { Answer, AnswerBody, Github, Given, Member, Members, Rule, ShareBody, Wire } from './records.ts'
 
 /**
@@ -62,12 +66,18 @@ async function settingOf(host: ExtensionHost): Promise<Setting | undefined> {
     relay: raw.relay.replace(/\/$/, ''),
     group,
     clientId: raw.clientId,
-    github: (str(raw.github) ?? 'https://github.com').replace(/\/$/, ''),
+    github: githubOf(raw.github),
     projects: (raw.projects as unknown[]).filter((p): p is string => typeof p === 'string'),
     ...(str(raw.me) ? { me: str(raw.me) } : {}),
     ...(str(raw.creator) ? { creator: str(raw.creator) } : {}),
     ...(str(raw.creatorFingerprint) ? { creatorFingerprint: str(raw.creatorFingerprint) } : {}),
   }
+}
+/** GitHub, or a fake one on this machine that a test names in settings (never in an invite code). */
+const githubOf = (v: unknown) => {
+  const url = typeof v === 'string' && v ? v.replace(/\/$/, '') : 'https://github.com'
+  if (url !== 'https://github.com' && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(url)) throw new Error(`Circle's github setting ${url} is neither https://github.com nor a test server on this machine: remove it from ~/.ultimate/settings.json`)
+  return url
 }
 /** Changes group `group`'s entry; this project moves into it and out of any other group. */
 const writeSetting = (host: ExtensionHost, group: string, change: (s: Raw) => void) =>
@@ -84,51 +94,69 @@ const writeSetting = (host: ExtensionHost, group: string, change: (s: Raw) => vo
     all.circle = { ...circle, groups } as JsonObject
   })
 
-const tokenFile = (host: ExtensionHost, group: string) => join(dataDir(host), `token-${group}`)
+const tokenFile = (host: ExtensionHost, group: string) => {
+  if (!GROUP.test(group)) throw new Error(`The circle group name ${JSON.stringify(group)} is invalid: remove it from ~/.ultimate/settings.json and join again`)
+  return join(dataDir(host), `token-${group}`)
+}
+
+/** A file in `~/.ultimate/circle/`, or undefined when it does not exist; any other failure names the file. */
+const readSecret = (path: string) =>
+  readFile(path, 'utf8').catch((error: unknown) => {
+    if (isMissing(error)) return undefined
+    throw new Error(`Circle cannot read ${path}: ${(error as Error).message}. Fix its permissions or restore it`, { cause: error })
+  })
+const keysFile = (host: ExtensionHost) => join(dataDir(host), 'keys.json')
+async function readKeys(host: ExtensionHost): Promise<Keys | undefined> {
+  const text = await readSecret(keysFile(host))
+  if (text === undefined) return undefined
+  try {
+    const keys = JSON.parse(text) as Keys
+    if ([keys.sign, keys.box, keys.signPrivate, keys.boxPrivate].every((k) => typeof k === 'string' && k)) return keys
+  } catch {}
+  throw new Error(`${keysFile(host)} is damaged. Restore it from a backup; if it is lost, move it away and join the circle again with a new key`)
+}
 
 /** This person's relay token for `group` and his keys (`keys.json`), all mode 0600 in `~/.ultimate/circle/`. */
 async function secretsOf(host: ExtensionHost, group?: string) {
-  const token = group ? await readFile(tokenFile(host, group), 'utf8').then((t) => t.trim() || undefined, () => undefined) : undefined
-  const keys = await readFile(join(dataDir(host), 'keys.json'), 'utf8').then((t) => JSON.parse(t) as Keys, () => undefined)
-  return { token, keys }
+  const token = group ? (await readSecret(tokenFile(host, group)))?.trim() || undefined : undefined
+  return { token, keys: await readKeys(host) }
 }
+/** My keys, made once: a lock keeps two projects that sign in at the same time from making two pairs. */
 async function keysOf(host: ExtensionHost) {
-  const { keys } = await secretsOf(host)
-  if (keys) return keys
-  const made = newKeys()
+  const have = await readKeys(host)
+  if (have) return have
   await mkdir(dataDir(host), { recursive: true, mode: 0o700 })
-  await writeFile(join(dataDir(host), 'keys.json'), JSON.stringify(made, null, 2), { mode: 0o600 })
-  return made
+  const lock = await acquireLock(join(dataDir(host), 'keys.lock'), { pid: process.pid }, 30_000)
+  try {
+    const raced = await readKeys(host)
+    if (raced) return raced
+    const made = newKeys()
+    await writeTextAtomically(keysFile(host), JSON.stringify(made, null, 2), { mode: 0o600 })
+    return made
+  } finally {
+    await lock.close()
+  }
 }
 
-/** The invite code a co-founder pastes: where the relay is, which group, who made it and his key's fingerprint. */
-type Invite = { relay: string; group: string; clientId: string; creator: string; creatorFingerprint: string; github?: string }
-const inviteOf = (s: Joined): string =>
-  Buffer.from(JSON.stringify({ relay: s.relay, group: s.group, clientId: s.clientId, creator: s.creator, creatorFingerprint: s.creatorFingerprint, ...(s.github !== 'https://github.com' ? { github: s.github } : {}) } satisfies Invite)).toString('base64url')
-function parseInvite(code: string): Invite {
-  let v: Invite
-  try {
-    v = JSON.parse(Buffer.from(code.trim(), 'base64url').toString('utf8')) as Invite
-  } catch {
-    throw new Error('That is not a circle invite code: copy the whole code from the person who invited you')
-  }
-  if (![v.relay, v.group, v.clientId, v.creator, v.creatorFingerprint].every((x) => typeof x === 'string' && x)) throw new Error('That invite code is incomplete: ask for a new one')
-  if (!/^https?:\/\//.test(v.relay)) throw new Error('That invite code names no relay URL')
-  return v
-}
+const inviteOf = (s: Joined): string => inviteCode(s)
 
 type Shared = { card: string; at: string; rule: Rule; asked: string[]; auto?: true; closed?: true }
 type Local = { shared: { [messageId: string]: Shared }; pending: Wire[] }
 
 const localFile = (host: ExtensionHost) => join(host.home, 'circle.json')
-async function readLocal(host: ExtensionHost): Promise<Local> {
-  const read = await readFile(localFile(host), 'utf8').then((t) => JSON.parse(t) as Partial<Local>, (): Partial<Local> => ({}))
-  return { shared: read.shared ?? {}, pending: read.pending ?? [] }
+async function readLocalAt(path: string): Promise<Local> {
+  const text = await readSecret(path)
+  if (text === undefined) return { shared: {}, pending: [] }
+  try {
+    const read = JSON.parse(text) as Partial<Local>
+    return { shared: read.shared ?? {}, pending: read.pending ?? [] }
+  } catch {
+    throw new Error(`${path} is damaged: it holds the circle's outbox. Restore it, or move it away to start with an empty outbox`)
+  }
 }
-async function writeLocal(host: ExtensionHost, local: Local) {
-  await mkdir(host.home, { recursive: true })
-  await writeFile(localFile(host), JSON.stringify(local, null, 2))
-}
+const readLocal = (host: ExtensionHost) => readLocalAt(localFile(host))
+/** One read-change-write of `circle.json`, atomic and in turn with every other change in this process. */
+const updateLocal = (host: ExtensionHost, change: (local: Local) => void) => updateJson(localFile(host), readLocalAt, change)
 
 // ---------- what the relay holds, verified ----------
 
@@ -174,11 +202,15 @@ type State = {
   error?: string
   socket?: WebSocket
   opened: Map<string, Buffer[]>
+  /** The outbox flush under way; the next one waits for it. */
+  flushing: Promise<void>
+  /** The continueBranches run under way, so the 15 s timer and `settle` never run two at once. */
+  continuing?: Promise<void>
   stop?: () => void
   device?: { code: string; url: string }
   signingIn?: AbortController
 }
-const stateOf = (host: ExtensionHost) => host.resource<State>('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map() }))
+const stateOf = (host: ExtensionHost) => host.resource<State>('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), flushing: Promise.resolve() }))
 
 /** Everything the relay holds, checked: the member list, then each card and its answers. */
 function derive(state: State, setting: Joined, keys: Keys) {
@@ -223,6 +255,8 @@ function derive(state: State, setting: Joined, keys: Keys) {
       try {
         const body = parseAnswerBody(openIt(r)[0]!.toString('utf8'))
         if (!body) throw new Error('not an answer')
+        const wrong = answersWrong(card.body.questions, body.answers)
+        if (wrong) throw new Error(wrong)
         card.answers.push({ by: r.by, answers: body.answers, ...(body.note ? { note: body.note } : {}), at: r.at })
       } catch (error) {
         refused.push({ id: r.id, why: `cannot open it: ${(error as Error).message}` })
@@ -252,7 +286,9 @@ async function view(host: ExtensionHost): Promise<View> {
   const { token, keys } = await secretsOf(host, setting.group)
   const signedIn = { group: setting.group, ...(state.device ? { device: state.device } : {}), ...(state.error ? { setup: [state.error] } : {}) }
   if (!joined(setting) || !token || !keys) return { ...base, ...signedIn, stage: 'signin' }
-  const { list, cards, refused, joins } = derive(state, setting, keys)
+  const local = await readLocal(host)
+  const waitingShares = local.pending.filter((w) => w.kind === 'share' && !state.records.has(w.id)).map((w) => [w.id, w] as const)
+  const { list, cards, refused, joins } = derive({ ...state, records: new Map([...state.records, ...waitingShares]) }, setting, keys)
   const avatarOf = (name: string) => joins.findLast((j) => j.by === name)?.github?.avatar
   const person = (m: Member): Person => {
     const avatar = m.avatar ?? avatarOf(m.name)
@@ -276,11 +312,10 @@ async function view(host: ExtensionHost): Promise<View> {
   }
   const requests = setting.me === setting.creator
     ? joins
-        .filter((j) => !list?.members.some((m) => m.name === j.by && m.sign === j.sign))
+        .filter((j) => j === joins.findLast((x) => x.by === j.by) && !list?.members.some((m) => m.name === j.by && m.sign === j.sign) && !removedSince(state, setting.group, j))
         .map((j) => ({ name: j.by, fingerprint: fingerprint(j), avatar: j.github!.avatar, github: j.github!, ...(list?.members.some((m) => m.name === j.by) ? { newKey: true as const } : {}) }))
     : []
   if (!member) return { ...common, stage: 'waiting', requests }
-  const local = await readLocal(host)
   const enabled = setting.projects.includes(project)
   const first = setting.projects[0] === project
   const incoming = [...cards.values()]
@@ -299,6 +334,12 @@ async function view(host: ExtensionHost): Promise<View> {
   return { ...common, stage: 'member', enabled, requests, incoming, outgoing }
 }
 
+/** Whether the creator removed `j.by` after `j` was asked: a list since then drops him from the one before. */
+function removedSince(state: State, group: string, j: Wire) {
+  const lists = [...state.records.values()].filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members' && r.group === group)
+  return lists.some((l) => l.at >= j.at && !l.list.members.some((m) => m.name === j.by) && lists.some((p) => p.list.version === l.list.version - 1 && p.list.members.some((m) => m.name === j.by)))
+}
+
 /** My answer while it waits in the outbox, so the card shows it as given. */
 function pendingAnswer(local: Local, card: string, me: string, state: State, keys: Keys, group: string): Given | undefined {
   const w = local.pending.find((p) => p.kind === 'answer' && p.card === card && p.by === me) as Extract<Wire, { kind: 'answer' }> | undefined
@@ -309,7 +350,7 @@ function pendingAnswer(local: Local, card: string, me: string, state: State, key
 
 // ---------- the relay connection ----------
 
-/** POSTs `w` to the relay; `false` when the relay is out of reach. A duplicate counts as sent. */
+/** POSTs `w` to the relay; `false` when the relay is out of reach. The same record already there counts as sent. */
 async function post(setting: Joined, token: string, w: Wire): Promise<boolean> {
   const response = await fetch(`${setting.relay}/g/${setting.group}/records`, {
     method: 'POST',
@@ -318,32 +359,52 @@ async function post(setting: Joined, token: string, w: Wire): Promise<boolean> {
     signal: AbortSignal.timeout(20_000),
   }).catch(() => undefined)
   if (!response) return false
-  if (response.ok || response.status === 409) return true
-  const why = ((await response.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${response.status}`
+  if (response.ok) return true
+  const got = (await response.json().catch(() => ({}))) as { error?: string; sig?: string }
+  if (response.status === 409 && (got.sig === w.sig || w.kind === 'join' || w.kind === 'closed')) return true
+  if (response.status === 409) throw new Error(`The relay already holds a different ${w.id}: open Settings → Circle to see the current state, then try again`)
   if (response.status >= 500) return false
-  throw new Error(`The relay refused ${w.id}: ${why}`)
+  throw new Error(`The relay refused ${w.id}: ${got.error ?? `HTTP ${response.status}`}`)
 }
 
-async function send(host: ExtensionHost, setting: Joined, token: string, w: Wire) {
-  const sent = await post(setting, token, w)
-  const local = await readLocal(host)
-  if (!sent) local.pending.push(w)
-  await writeLocal(host, local)
-  return sent
+/**
+ * Puts `w` in the outbox together with `record` (one atomic write), then sends the outbox. True when `w` reached the
+ * relay; false when it waits for the relay. A refusal takes `w` out again, undoes `record` and throws.
+ */
+async function send(host: ExtensionHost, setting: Joined, token: string, w: Wire, record?: (local: Local) => void) {
+  await updateLocal(host, (local) => {
+    record?.(local)
+    if (!local.pending.some((p) => p.id === w.id)) local.pending.push(w)
+  })
+  const { sent, refused } = await flush(host, setting, token)
+  const error = refused.get(w.id)
+  if (error) throw error
+  return sent.has(w.id)
 }
 
-async function flush(host: ExtensionHost, setting: Joined, token: string) {
-  const local = await readLocal(host)
-  if (!local.pending.length) return
-  const left: Wire[] = []
-  for (const w of local.pending) {
-    try {
-      if (!(await post(setting, token, w))) left.push(w)
-    } catch (error) {
-      host.notice(`Circle: dropped a saved record: ${(error as Error).message}`)
+/** Sends the outbox in turn with any other flush in this process; a refused share also frees its card to be asked again. */
+function flush(host: ExtensionHost, setting: Joined, token: string) {
+  const state = stateOf(host)
+  const run = state.flushing.then(async () => {
+    const sent = new Set<string>()
+    const refused = new Map<string, Error>()
+    for (const w of (await readLocal(host)).pending) {
+      try {
+        if (await post(setting, token, w)) sent.add(w.id)
+      } catch (error) {
+        refused.set(w.id, error as Error)
+      }
     }
-  }
-  await writeLocal(host, { ...(await readLocal(host)), pending: left })
+    if (!sent.size && !refused.size) return { sent, refused }
+    await updateLocal(host, (local) => {
+      for (const w of local.pending) if (sent.has(w.id)) state.records.set(w.id, w)
+      local.pending = local.pending.filter((p) => !sent.has(p.id) && !refused.has(p.id))
+      for (const [id, s] of Object.entries(local.shared)) if (refused.has(`share-${s.card}-1`)) delete local.shared[id]
+    })
+    return { sent, refused }
+  })
+  state.flushing = run.then(() => undefined, () => undefined)
+  return run
 }
 
 const changed = (host: ExtensionHost, group: string) =>
@@ -371,7 +432,7 @@ function connect(host: ExtensionHost, setting: Joined, token: string) {
   let catchUp: Promise<void> = Promise.resolve()
   const settle = () => {
     catchUp = catchUp.then(async () => {
-      await flush(host, setting, token)
+      for (const [id, error] of (await flush(host, setting, token)).refused) host.notice(`Circle: dropped ${id} from the outbox: ${error.message}`)
       await continueBranches(host, setting)
       await changed(host, setting.group)
     }).catch((error: unknown) => host.notice(`Circle: ${(error as Error).message}`))
@@ -430,11 +491,16 @@ function connect(host: ExtensionHost, setting: Joined, token: string) {
 
 // ---------- continuing the asking branch ----------
 
-/** Each of my shared cards whose rule is met answers its message with every answer; a card no longer open closes. */
-async function continueBranches(host: ExtensionHost, setting: Joined) {
+/** Each of my shared cards whose rule is met answers its message with every answer; a card no longer open closes. One run at a time. */
+function continueBranches(host: ExtensionHost, setting: Joined) {
+  const state = stateOf(host)
+  state.continuing ??= continueOnce(host, setting).finally(() => delete state.continuing)
+  return state.continuing
+}
+async function continueOnce(host: ExtensionHost, setting: Joined) {
   const { token, keys } = await secretsOf(host, setting.group)
   if (!token || !keys) return
-  const { cards } = derive(stateOf(host), setting, keys)
+  const { cards, list } = derive(stateOf(host), setting, keys)
   const local = await readLocal(host)
   const log = await host.harness().snapshot(Messages, ROOT_CONVERSATION_ID, context)
   for (const [id, s] of Object.entries(local.shared)) {
@@ -442,18 +508,21 @@ async function continueBranches(host: ExtensionHost, setting: Joined) {
     const card = cards.get(s.card)
     const message = log?.messages.find((m) => m.id === Number(id))
     const waiting = message?.state === 'delivered'
-    if (waiting && card && ruleMet(s.rule, s.asked, card.answers.map((a) => a.by))) {
-      s.auto = true
-      await writeLocal(host, local)
-      const text = inputFor(Number(id), card, s, false)
+    const asked = s.asked.filter((n) => list?.members.some((m) => m.name === n))
+    if (waiting && card && ruleMet(s.rule, asked, card.answers.map((a) => a.by))) {
+      await updateLocal(host, (l) => {
+        if (l.shared[id]) l.shared[id].auto = true
+      })
+      const text = inputFor(Number(id), card, { ...s, asked }, false)
       await host.need(MessagesApi).answer(Number(id), text, context).catch((error: unknown) => {
         if (!/no longer open/.test((error as Error).message)) throw error
       })
     } else if (waiting || !card) continue
     const reason = message?.state === 'dismissed' ? 'withdrawn' : 'answered'
-    await send(host, setting, token, signWire<Extract<Wire, { kind: 'closed' }>>({ v: 1, kind: 'closed', group: setting.group, by: setting.me, at: now(), card: s.card, reason }, keys))
-    s.closed = true
-    await writeLocal(host, local)
+    const closed = signWire<Extract<Wire, { kind: 'closed' }>>({ v: 1, kind: 'closed', group: setting.group, by: setting.me, at: now(), card: s.card, reason }, keys)
+    await send(host, setting, token, closed, (l) => {
+      if (l.shared[id]) l.shared[id].closed = true
+    })
   }
 }
 
@@ -593,7 +662,9 @@ async function signIn(host: ExtensionHost, setting: Setting) {
     )
   const start = await form(`${setting.github}/login/device/code`, { client_id: setting.clientId, scope: '' })
   if (typeof start.device_code !== 'string') throw new Error(`GitHub refused the sign-in: ${String(start.error_description ?? start.error ?? 'check the client id and that device flow is on')}`)
-  state.device = { code: String(start.user_code), url: String(start.verification_uri) }
+  const url = String(start.verification_uri)
+  if (!deviceUrlOk(url, setting.github)) throw new Error(`GitHub sent a sign-in page that is not on https://github.com/ (${url.slice(0, 80)}): press Sign in with GitHub again`)
+  state.device = { code: String(start.user_code), url }
   delete state.error
   await changed(host, setting.group)
   const finish = async () => {
@@ -631,7 +702,7 @@ async function relaySession(host: ExtensionHost, setting: Setting, githubToken: 
   if (setting.creator && got.creator && setting.creator !== got.login) throw new Error('The relay names another creator than your invite')
   const keys = await keysOf(host)
   await mkdir(dataDir(host), { recursive: true, mode: 0o700 })
-  await writeFile(tokenFile(host, setting.group), got.token, { mode: 0o600 })
+  await writeTextAtomically(tokenFile(host, setting.group), got.token, { mode: 0o600 })
   await writeSetting(host, setting.group, (c) => {
     c.me = got.login
     if (got.creator) Object.assign(c, { creator: got.login, creatorFingerprint: fingerprint(keys) })
@@ -651,9 +722,15 @@ const joinedSetting = (s: Setting | undefined): Joined => {
   return s
 }
 
-const text = (v: unknown, max = 6000) => (typeof v === 'string' && v.length <= max ? v.trim() : undefined)
-const answersOf = (v: unknown): Answer[] =>
-  Array.isArray(v) ? v.filter((a): a is Answer => a && typeof a.question === 'string' && (typeof a.answer === 'string' || Array.isArray(a.answer))) : []
+/** Answers that fit `questions`, or an error that names what is wrong. */
+function answersOf(v: unknown, questions: ShareBody['questions']): Answer[] {
+  if (v === undefined) return []
+  const given = Array.isArray(v) ? v.filter((a): a is Answer => a && typeof a.question === 'string' && (typeof a.answer === 'string' || (Array.isArray(a.answer) && a.answer.every((x: unknown) => typeof x === 'string')))) : []
+  if (!Array.isArray(v) || given.length !== v.length) throw new Error('The answers are not in the card\'s format: reload the page and answer again')
+  const wrong = answersWrong(questions, given)
+  if (wrong) throw new Error(`These answers do not fit the card: ${wrong}. Reload the page and answer again`)
+  return given
+}
 const readersOf = (list: Members, names: string[]): Member[] => list.members.filter((m) => names.includes(m.name))
 
 export const actions = {
@@ -664,11 +741,11 @@ export const actions = {
   async create(args: unknown, ctx: ActionContext) {
     personOnly(ctx)
     const { relay, group, clientId } = (args ?? {}) as { [k: string]: unknown }
-    if (typeof relay !== 'string' || !/^https?:\/\/\S+$/.test(relay.trim())) throw new Error('The relay URL starts with https://')
-    if (typeof group !== 'string' || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(group.trim())) throw new Error('The group name uses lowercase letters, digits and dashes')
+    if (typeof relay !== 'string' || !relayOk(relay.trim().replace(/\/$/, ''))) throw new Error('The relay URL starts with https://')
+    if (typeof group !== 'string' || !GROUP.test(group.trim())) throw new Error('The group name uses lowercase letters, digits and dashes')
     if (typeof clientId !== 'string' || !clientId.trim()) throw new Error('The GitHub OAuth App client id is required')
     if ((await groupsOf(ctx.host))[group.trim()]) throw new Error(`A circle named ${group.trim()} exists on this machine: join it, or pick another name`)
-    await writeSetting(ctx.host, group.trim(), (c) => Object.assign(c, { relay: relay.trim(), clientId: clientId.trim() }))
+    await writeSetting(ctx.host, group.trim(), (c) => Object.assign(c, { relay: relay.trim().replace(/\/$/, ''), clientId: clientId.trim() }))
     return view(ctx.host)
   },
   /** `{ group }`: this project uses a circle this machine is in already, through another project. */
@@ -688,6 +765,7 @@ export const actions = {
     const { group, ...invite } = parseInvite(String((args as { code?: unknown } | null)?.code ?? ''))
     await writeSetting(ctx.host, group, (c) => {
       if (c.me && c.creator !== invite.creator) throw new Error(`This machine is already in a circle named ${group} made by @${String(c.creator)}`)
+      delete c.github
       Object.assign(c, invite)
     })
     return view(ctx.host)
@@ -725,19 +803,22 @@ export const actions = {
     await changed(ctx.host, setting.group)
     return view(ctx.host)
   },
-  /** `{ name }`: the creator signs a member list without `name`, then the relay deletes his token and invite. */
+  /**
+   * `{ name }`: the relay deletes his token and invite first, then the creator signs a member list without `name`. Both
+   * steps can run again, so a failure anywhere is fixed by pressing Remove again.
+   */
   async remove(args: unknown, ctx: ActionContext) {
     personOnly(ctx)
     const { name } = (args ?? {}) as { name?: unknown }
     const { setting, token, keys, list } = await ready(ctx.host)
     if (setting.me !== setting.creator) throw new Error(`Only @${setting.creator} removes members`)
     if (name === setting.creator) throw new Error('The creator cannot remove himself')
-    if (!list.members.some((m) => m.name === name)) throw new Error(`${String(name)} is not a member`)
+    if (typeof name !== 'string' || !list.members.some((m) => m.name === name)) throw new Error(`${String(name)} is not a member`)
+    const response = await fetch(`${setting.relay}/g/${setting.group}/revoke`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ login: name }), signal: AbortSignal.timeout(20_000) }).catch(() => undefined)
+    if (!response?.ok) throw new Error(`The relay did not revoke @${name}'s token (${response ? (((await response.json().catch(() => ({}))) as { error?: string }).error ?? response.status) : 'out of reach'}); @${name} is still a member. Press Remove again`)
     const w = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: setting.group, by: setting.me, at: now(), list: { version: list.version + 1, creator: setting.creator, members: list.members.filter((m) => m.name !== name) } }, keys)
-    if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; remove again when it is back')
+    if (!(await post(setting, token, w))) throw new Error(`The relay revoked @${name}'s token but is out of reach for the new member list: press Remove again when it is back`)
     stateOf(ctx.host).records.set(w.id, w)
-    const response = await fetch(`${setting.relay}/g/${setting.group}/revoke`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ login: name }) })
-    if (!response.ok) throw new Error(`${String(name)} is off the member list, but the relay kept his token: ${((await response.json().catch(() => ({}))) as { error?: string }).error ?? response.status}. Press Remove again`)
     await changed(ctx.host, setting.group)
     return view(ctx.host)
   },
@@ -760,13 +841,14 @@ export const actions = {
     personOnly(ctx)
     const host = ctx.host
     const a = (args ?? {}) as { messageId?: unknown; picks?: unknown; note?: unknown; brief?: unknown; rule?: unknown }
-    const brief = text(a.brief)
+    const brief = limited(a.brief, BRIEF_MAX, 'brief')
     if (!brief) throw new Error('Write or keep a brief: the others need it to judge the card')
+    const note = limited(a.note, NOTE_MAX, 'note')
     const rule = (typeof a.rule === 'string' && a.rule in RULES ? a.rule : 'all') as Rule
     const message = await openMessage(host, a.messageId)
+    const picks = answersOf(a.picks, message.questions ?? [])
     const { setting, token, keys, list } = await ready(host)
-    const local = await readLocal(host)
-    if (local.shared[String(message.id)]) throw new Error('This card is already with the circle')
+    if ((await readLocal(host)).shared[String(message.id)]) throw new Error('This card is already with the circle')
     const asked = list.members.map((m) => m.name).filter((n) => n !== setting.me)
     if (!asked.length) throw new Error('The member list has nobody else yet')
     const card = `c-${randomBytes(12).toString('hex')}`
@@ -777,8 +859,8 @@ export const actions = {
       branch: `#${String(message.from)}${conversation?.title ? ` ${conversation.title}` : ''}`,
       text: message.text,
       questions: message.questions ?? [],
-      picks: answersOf(a.picks),
-      ...(text(a.note) ? { note: text(a.note)! } : {}),
+      picks,
+      ...(note ? { note } : {}),
       brief,
       rule,
       ...(dropped.length ? { dropped } : {}),
@@ -786,10 +868,11 @@ export const actions = {
     const id = `share-${card}-1`
     const sealed = seal([Buffer.from(JSON.stringify(body)), ...images], readersOf(list, [setting.me, ...asked]), aadOf(setting.group, id))
     const w = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: setting.group, by: setting.me, at: now(), card, rev: 1, to: asked, seal: sealed }, keys)
-    local.shared[String(message.id)] = { card, at: w.at, rule, asked }
-    await writeLocal(host, local)
-    const sent = await send(host, setting, token, w)
-    if (sent) stateOf(host).records.set(w.id, w)
+    const sent = await send(host, setting, token, w, (local) => {
+      if (local.shared[String(message.id)]) throw new Error('This card is already with the circle')
+      local.shared[String(message.id)] = { card, at: w.at, rule, asked }
+    })
+    await changed(host, setting.group)
     return { card, sent, dropped }
   },
   /** `{ card, answers, note }`: my signed answer, sealed for every member. */
@@ -798,12 +881,12 @@ export const actions = {
     const host = ctx.host
     const { card, answers, note } = (args ?? {}) as { card?: unknown; answers?: unknown; note?: unknown }
     if (typeof card !== 'string' || !CARD_ID.test(card)) throw new Error('card is required')
-    const given = answersOf(answers)
-    const extra = text(note)
-    if (!given.length && !extra) throw new Error('Pick an answer or write a note')
+    const extra = limited(note, NOTE_MAX, 'note')
     const { setting, token, keys, list, cards } = await ready(host)
     const shown = cards.get(card)
     if (!shown || shown.closed || !shown.asked.includes(setting.me)) throw new Error('That card is closed or not shared with you')
+    const given = answersOf(answers, shown.body.questions)
+    if (!given.length && !extra) throw new Error('Pick an answer or write a note')
     if (shown.answers.some((x) => x.by === setting.me)) throw new Error('You already answered this card')
     const body: AnswerBody = { answers: given, ...(extra ? { note: extra } : {}) }
     const id = `answer-${card}-1-${setting.me}`
