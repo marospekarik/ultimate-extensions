@@ -130,6 +130,7 @@ import {
   headingIds,
   imagePath,
   linkify,
+  videoPath,
 } from "./links.ts";
 import {
   ARCHIVE,
@@ -139,6 +140,7 @@ import {
   isReport,
   limits,
   shownPath,
+  videoType,
 } from "./limits.ts";
 import {
   AbortAction,
@@ -235,9 +237,17 @@ const absoluteLinks = (body: string, from: string) =>
     );
 
 const IMAGE = "streamdown:docimg/";
+const VIDEO = "streamdown:docvideo/";
 
 const imageLinks = (body: string, from: string) =>
   body
+    .replace(
+      /!?\[([^\]\n]*)\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g,
+      (match, alt: string, target: string, title: string) => {
+        const path = videoPath(target, from);
+        return path ? `![${alt}](${VIDEO}${encodeURI(path)}${title})` : match;
+      },
+    )
     .replace(
       /!\[([^\]\n]*)\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g,
       (match, alt: string, target: string, title: string) => {
@@ -276,6 +286,51 @@ function loadImages(root: HTMLElement) {
         }),
       );
     });
+  }
+}
+
+const videos = new Map<string, Promise<string>>();
+
+const videoUrl = (path: string) => {
+  let url = videos.get(path);
+  if (!url) {
+    url = api.action(FileAction, { path }).then(({ data }) => {
+      const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+      return URL.createObjectURL(new Blob([bytes], { type: videoType(path) }));
+    });
+    url.catch(() => videos.delete(path));
+    videos.set(path, url);
+  }
+  return url;
+};
+
+function loadVideos(root: HTMLElement) {
+  for (const image of root.querySelectorAll<HTMLImageElement>(
+    `img[src^="${VIDEO}"]`,
+  )) {
+    const path = decodeURI(image.getAttribute("src")!.slice(VIDEO.length));
+    const video = Object.assign(document.createElement("video"), {
+      controls: true,
+      playsInline: true,
+      preload: "metadata",
+      title: image.alt || path,
+      className: "my-2 block max-h-[70vh] w-full rounded-md bg-black",
+    });
+    video.dataset.docVideo = path;
+    image.replaceWith(video);
+    videoUrl(path).then(
+      (url) => {
+        video.src = url;
+      },
+      (error: unknown) => {
+        video.replaceWith(
+          Object.assign(document.createElement("span"), {
+            className: "text-muted-foreground font-mono text-[12px]",
+            textContent: `[video not loaded: ${path}: ${error instanceof Error ? error.message : String(error)}]`,
+          }),
+        );
+      },
+    );
   }
 }
 
@@ -845,10 +900,12 @@ function Body(props: {
       };
       place();
       loadImages(root);
+      loadVideos(root);
       jump();
       const watch = new MutationObserver(() => {
         place();
         loadImages(root);
+        loadVideos(root);
       });
       const open = (event: Event) => {
         const image = (event.target as Element).closest<HTMLImageElement>(

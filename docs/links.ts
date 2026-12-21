@@ -1,4 +1,4 @@
-import { ARCHIVE, downloadType, imageType, REPORTS } from "./limits.ts";
+import { ARCHIVE, downloadType, imageType, REPORTS, videoType } from "./limits.ts";
 const TLDS =
   "dk|com|org|net|io|dev|app|eu|se|no|de|uk|co|fi|nl|fr|es|it|ch|at|info|biz|gov|edu|ai";
 
@@ -23,10 +23,21 @@ export function docPath(href: string, from?: string) {
   return parts.join("/");
 }
 
-export function imagePath(href: string, from: string) {
+export const imagePath = (href: string, from: string) =>
+  mediaPath(href, from, imageType);
+
+/** The local or report path a link to an mp4, webm or mov points at, played inline; undefined for anything else, external URLs included. */
+export const videoPath = (href: string, from: string) =>
+  mediaPath(href, from, videoType);
+
+function mediaPath(
+  href: string,
+  from: string,
+  type: (path: string) => string | undefined,
+) {
   if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//")) return undefined;
   const target = href.split("#")[0].split("?")[0];
-  if (!imageType(target)) return undefined;
+  if (!type(target)) return undefined;
   const folder = from.startsWith(ARCHIVE)
     ? REPORTS.slice(0, -1).split("/")
     : from.split("/").slice(0, -1);

@@ -17,6 +17,7 @@ import {
   MAX_BYTES,
   MAX_PDF_BYTES,
   REPORTS,
+  videoType,
 } from "./limits.ts";
 import { DocCommentsEntry } from "./refs.ts";
 import type {
@@ -451,10 +452,11 @@ async function trackedFile(host: Pick<Host, "projectRoot">, path: string) {
 }
 
 async function fileBytes(host: Host, path: string) {
-  const image = imageType(path) !== undefined;
+  const image =
+    imageType(path) !== undefined || videoType(path) !== undefined;
   const download = downloadType(path) !== undefined;
   if (!image && !download && !isPdf(path))
-    throw new Error(`Not a PDF, image or download: ${path}`);
+    throw new Error(`Not a PDF, image, video or download: ${path}`);
   const found = path.startsWith(REPORTS)
     ? image
       ? await reportImage(host, path)
