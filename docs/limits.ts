@@ -50,6 +50,16 @@ export const DOWNLOAD_TYPES: Record<string, string> = {
   ods: "application/vnd.oasis.opendocument.spreadsheet",
 };
 
+export const VIDEO_TYPES: Record<string, string> = {
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+};
+
+/** The MIME type of a video Docs plays inline (mp4, webm, mov), or undefined. */
+export const videoType = (path: string) =>
+  VIDEO_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()];
+
 /** The MIME type of a file Docs only downloads (a zip, a CSV, an office file), or undefined. */
 export const downloadType = (path: string) =>
   DOWNLOAD_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()];
