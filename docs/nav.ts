@@ -24,6 +24,16 @@ export const notify = () => {
 };
 export const depth = () => (history.state as Nav | null)?.depth ?? 0;
 
+export function clearAnchor() {
+  if (!nav.anchor.hash) return;
+  nav.anchor = { hash: "" };
+  notify();
+}
+
+// A link can jump within the same file while images are still resizing it.
+export const scrollPosition = (saved: number | undefined) =>
+  nav.anchor.hash ? undefined : saved;
+
 export function openDoc(path: string, hash = "") {
   nav.requested = { path, hash, push: true };
   notify();

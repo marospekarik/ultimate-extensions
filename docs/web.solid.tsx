@@ -109,12 +109,14 @@ import {
 } from "./files.solid.tsx";
 import { Link } from "./link.solid.tsx";
 import {
+  clearAnchor,
   depth,
   docUrl,
   nav,
   notify,
   openDoc,
   parseTarget,
+  scrollPosition,
   subscribe,
 } from "./nav.ts";
 import type { Nav } from "./nav.ts";
@@ -211,6 +213,7 @@ function DocLink() {
       if (url.searchParams.get("doc") === shown) return;
       if (shown === null) url.searchParams.delete("doc");
       else url.searchParams.set("doc", shown);
+      if (shown !== null && !nav.anchor.hash) url.hash = "";
       history.replaceState(history.state, "", url);
     },
   );
@@ -1919,7 +1922,11 @@ type Status = { busy?: boolean; error?: string };
 function Docs() {
   const list = useAction(ListAction);
   const reports = useAction(ReportsAction);
-  const [selected, setSelected] = useSelected();
+  const [selected, select] = useSelected();
+  const setSelected = (next: string | null) => {
+    clearAnchor();
+    select(next);
+  };
   uploads.listen((added, alone) => {
     void list.refetch().then(() => {
       if (alone && !editing()) setSelected(added);
@@ -2196,14 +2203,13 @@ function Docs() {
     );
   };
   const restore = () => {
+    restoring = scrollPosition(restoring);
     if (restoring !== undefined) main?.scrollTo({ top: restoring });
   };
   createEffect(path, (current) => {
     savePlace();
     shown = current;
-    const saved = nav.anchor.hash
-      ? undefined
-      : (current && places()[current]) || 0;
+    const saved = scrollPosition((current && places()[current]) || 0);
     restoring = saved || undefined;
     if (saved !== undefined) main?.scrollTo({ top: saved });
   });
@@ -2213,6 +2219,7 @@ function Docs() {
       restoring = undefined;
     };
     const onScroll = () => {
+      restoring = scrollPosition(restoring);
       if (restoring !== undefined) return;
       top = Math.round(scroller.scrollTop);
       saveTimer ??= setTimeout(savePlace, 300);
@@ -2352,7 +2359,6 @@ function Docs() {
         class={inDrawer ? "flex-1" : "h-full"}
         folder={reports.data()?.folder}
         onSelect={(next) => {
-          nav.anchor = { hash: "" };
           setSelected(next);
           setFilesOpen(false);
         }}
@@ -2442,7 +2448,6 @@ function Docs() {
         <RewriteSettingsDialog />
         <JumpDialog
           onSelect={(next) => {
-            nav.anchor = { hash: "" };
             setSelected(next);
             setFilesOpen(false);
           }}
