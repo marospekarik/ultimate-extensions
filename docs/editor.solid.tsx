@@ -35,6 +35,15 @@ const kindClass: Record<Kind, string> = {
   text: "text-[14px] leading-relaxed",
 };
 
+const areaSize: Record<Kind, string> = {
+  h1: "text-[17px]!",
+  h2: "text-[15.5px]!",
+  h3: "text-[14px]!",
+  quote: "text-[14px]!",
+  code: "text-[12px]!",
+  text: "text-[14px]!",
+};
+
 const spanClass = {
   mark: "text-muted-foreground/60",
   bold: "text-foreground font-bold",
@@ -138,6 +147,7 @@ function BlockEditor(props: {
         class={cn(
           "caret-foreground col-start-1 row-start-1 block h-full min-h-0 w-full resize-none overflow-hidden rounded-none border-0 bg-transparent p-0 break-words whitespace-pre-wrap text-transparent outline-none focus-visible:ring-0",
           kindClass[kind()],
+          areaSize[kind()],
         )}
         onBlur={props.onBlur}
         onKeyDown={(event) => props.onKey(event)}
@@ -193,15 +203,20 @@ export function Editor(props: {
     if (index > 0) open(index - 1);
     else setActive(null);
   };
+  const insert = (
+    area: HTMLTextAreaElement,
+    index: number,
+    text: string,
+    start = area.selectionStart,
+    end = area.selectionEnd,
+  ) => {
+    area.setRangeText(text, start, end, "end");
+    edit(index, area.value);
+  };
   const wrap = (area: HTMLTextAreaElement, index: number, mark: string) => {
     const { selectionStart: a, selectionEnd: b, value } = area;
-    edit(
-      index,
-      `${value.slice(0, a)}${mark}${value.slice(a, b)}${mark}${value.slice(b)}`,
-    );
-    requestAnimationFrame(() =>
-      area.setSelectionRange(a + mark.length, b + mark.length),
-    );
+    insert(area, index, `${mark}${value.slice(a, b)}${mark}`);
+    area.setSelectionRange(a + mark.length, b + mark.length);
   };
   const onKey = (
     event: KeyboardEvent & { currentTarget: HTMLTextAreaElement },
@@ -234,10 +249,7 @@ export function Editor(props: {
           value.slice(end),
         );
       } else if (list) {
-        edit(
-          index,
-          `${value.slice(0, start)}\n${list.next}${value.slice(end)}`,
-        );
+        insert(area, index, `\n${list.next}`);
       } else {
         insertAfter(
           index,
