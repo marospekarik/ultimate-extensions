@@ -32,9 +32,23 @@ rule you picked is met, with every answer in one input.
   the others' picks before he answers.
 - **Rule.** All (default), a majority or any one of the members asked. When it is met, the card is answered for the
   asker with every answer. If he presses Send first, the branch gets the answers so far with his reply.
-- **Person only.** Brief, share and answer refuse an agent's call.
+- **Getting a card unstuck.** On his card, a member can **Step out** (an answer marked `abstain`, with an optional
+  note; the rule counts the others), **Send now** after he answered (closes it with the answers so far) or
+  **Withdraw** it (no decision). Send now and Withdraw are one signed `release` record per card; the first one wins.
+  The asking branch reads who did it.
+- **Deadline.** A card may carry a time after which the asker's machine closes it with the answers so far (at most 14
+  days). The asker picks it on the review; hub agent cards get the project's default.
+- **Company hub.** Settings → Circle → **Agents may ask the circle** names standing agents of this project (for
+  example `@ops`, the one the automations wake). Their open cards go to every member with no press, the owner
+  included, who answers like the others. Each card shows "Sent by @ops in <project> on <owner>'s machine. No person
+  reviewed it." At most N a day (default 5); above that a card stays with the owner, with a notice. One founder's
+  machine runs a project's hub: the first to turn it on writes a signed `hub` record, and the others see "The hub runs
+  on @maros's machine" with **Take over**, which writes the next record. Every member refuses an agent card from a
+  machine that did not run the hub when it sent it. The relay sees a hash of the project name, not the name. Agents never
+  answer, step out, send now, withdraw or change this setting.
+- **Person only.** Brief, share, answer, release and the hub setting refuse an agent's call.
 - **Relay rules.** The relay takes a record only when its id matches its contents and its group matches the URL. Only
-  the creator writes member lists, a member writes only his own answers, and only the asker closes his card. Until the
+  the creator writes member lists, a member writes only his own answers, only the asker closes his card, and only the asker or a member asked releases it. Until the
   creator approves him, a person writes only his own join request.
 - **What reaches the branch.** Answers must fit the card's questions; a note is at most 2000 characters and a brief at
   most 6000. The branch reads each answer in an `<answer from="…">` block, marked as another founder's data and not

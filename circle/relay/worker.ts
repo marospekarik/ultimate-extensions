@@ -117,7 +117,11 @@ export class Group extends DurableObject<Env> {
       login: member.login,
       creator: this.creator(),
       members: latest ? (JSON.parse(latest) as { list: Members }).list.members.map((m) => m.name) : [],
-      sharedBy: (card) => (JSON.parse(one('SELECT body FROM records WHERE id = ?', `share-${card}-1`) ?? '{}') as { by?: string }).by,
+      hubHeld: (slot, n) => !!one('SELECT body FROM records WHERE id = ?', `hub-${slot}-${n}`),
+      shareOf: (card) => {
+        const share = one('SELECT body FROM records WHERE id = ?', `share-${card}-1`)
+        return share ? (JSON.parse(share) as { by: string; to: string[] }) : undefined
+      },
     })
     if (why) return json({ error: why }, 403)
     const held = this.sql.exec<{ body: string }>('SELECT body FROM records WHERE id = ?', record.id).toArray()[0]
