@@ -7,6 +7,7 @@ import type { ActionContext } from '@/../../server/actions.ts'
 import { updateSettings, userSettingsPath } from '@/../../lib/settings.ts'
 import { personOnly } from './gate.ts'
 import { warmAt } from './warm.ts'
+import { unreadBrief } from './brief.ts'
 import { basename, extname, join } from 'node:path'
 
 const run = promisify(execFile)
@@ -122,13 +123,14 @@ async function openQuestions(url: string) {
 }
 
 /** Its open questions, busy count, pause and context, each absent when it could not be read. */
-async function details(url: string) {
+async function details(url: string, hub = false) {
   const context = contextOf(url)
-  const [status, pause, contextRead, warm] = await Promise.all([
+  const [status, pause, contextRead, warm, brief] = await Promise.all([
     action<{ waiting?: number; busy?: number }>(url, 'status', 'status'),
     action<{ paused?: boolean }>(url, 'pause', 'state'),
     context,
     context.then((read) => warmOf(url, read?.at)),
+    hub ? action<unknown>(url, 'hub', 'status').then(unreadBrief) : undefined,
   ])
   const waiting = status?.waiting
   const questions = waiting ? await openQuestions(url) : []
@@ -141,6 +143,7 @@ async function details(url: string) {
     ...(pause?.paused ? { paused: true } : {}),
     ...(contextRead?.tokens === undefined ? {} : { tokens: contextRead.tokens }),
     ...(warm ? { contextAt: warm } : {}),
+    ...(brief ? { brief } : {}),
     open: questions?.map((m) => m.id),
   }
 }
@@ -395,7 +398,10 @@ export const actions = {
         const url = project.running!.url
         const port = project.root ? registry[project.root]?.port : undefined
         const key = project.root ?? project.name
-        const [{ open, ...rest }, unit] = await Promise.all([details(url), runningUnit(project)])
+        const [{ open, ...rest }, unit] = await Promise.all([
+          details(url, basename(project.root ?? project.name) === 'hub'),
+          runningUnit(project),
+        ])
         const known = new Set(inbox[key] ?? [])
         if (open) inbox[key] = [...known].filter((id) => open.includes(id))
         const unseen = project.current ? undefined : open?.find((id) => !known.has(id))

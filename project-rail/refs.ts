@@ -50,6 +50,8 @@ export type RailProject = {
   stopped?: boolean
   /** Its folder is in `projectRail.hidden`: it shows only in All projects. */
   hidden?: boolean
+  /** The hub's catch-up brief while it is unread (only on the `hub` tile): new facts since `since` (ms). */
+  brief?: { since: number; count: number }
   /** Id of the oldest open question the user never opened in that project's Inbox; a tap on its tile opens it. */
   unseen?: number
 }
