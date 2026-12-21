@@ -34,6 +34,8 @@ const AnswerAction = actionRef<{ card: string; answers?: Answer[]; note?: string
 const ReleaseAction = actionRef<{ card: string; how: Release }, { sent: boolean }>('circle', 'release')
 /** A person only: the standing agents of this project whose cards go to the circle with no press. */
 const HubAction = actionRef<{ agents: string[]; perDay?: number; dueHours?: number }, View>('circle', 'hub')
+/** A person only: moves this project's hub to this machine. */
+const TakeoverAction = actionRef<null, View>('circle', 'takeover')
 /** A person only: starts a circle he creates. */
 const CreateAction = actionRef<{ relay: string; group: string; clientId: string }, View>('circle', 'create')
 /** A person only: joins the circle an invite code names. */
@@ -512,7 +514,7 @@ function CircleSettings() {
         </div>
       </Show>
       <Show when={v()?.stage === 'member' && v()?.enabled}>
-        <HubSettings view={v()!} save={(hub) => act(() => api.action(HubAction, hub, { conversationId: ROOT }))} />
+        <HubSettings view={v()!} save={(hub) => act(() => api.action(HubAction, hub, { conversationId: ROOT }))} takeover={() => act(() => api.action(TakeoverAction, null, { conversationId: ROOT }))} />
       </Show>
       <Show when={v()?.requests.length}>
         <div class="flex flex-col gap-1" data-circle-requests>
@@ -553,8 +555,10 @@ function CircleSettings() {
 }
 
 /** This project as a company hub: which standing agents may send cards with no press, how many a day, and when they close. */
-function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown> }) {
+function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown>; takeover: () => Promise<unknown> }) {
   const hub = () => props.view.hub
+  const owner = () => props.view.hubOwner?.name
+  const elsewhere = () => !!owner() && owner() !== props.view.me
   const [perDay, setPerDay] = createSignal(String(hub()?.perDay ?? 5))
   const [dueHours, setDueHours] = createSignal(String(hub()?.dueHours ?? 72))
   const toggle = (name: string, on: boolean) => {
@@ -567,7 +571,19 @@ function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown> }
   return (
     <div class="flex flex-col gap-2" data-circle-hub>
       <p class="font-medium">Agents may ask the circle</p>
-      <p class="text-muted-foreground">A card from a checked agent in {props.view.project} goes to every member with no press, you included. Each card says which agent sent it. Agents never answer, send or withdraw.</p>
+      <p class="text-muted-foreground">A card from a checked agent in {props.view.project} goes to every member with no press, you included. Each card says which agent sent it. Agents never answer, send or withdraw. One founder's machine runs the hub, so no card goes out twice.</p>
+      <Show when={owner()}>
+        <div class={`flex items-center gap-2.5 rounded-md border p-2 ${elsewhere() ? 'border-amber-500/30 bg-amber-500/5' : 'border-border/60'}`} data-circle-hub-owner>
+          <Avatar name={owner()!} avatar={props.view.members.find((m) => m.name === owner())?.avatar} />
+          <span class="flex-1">{elsewhere() ? `The hub runs on @${owner()}’s machine. Its agents’ cards go out from there only.` : 'The hub runs on this machine.'}<span class="block font-mono text-[0.6875rem] text-muted-foreground">since {new Date(props.view.hubOwner!.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></span>
+          <Show when={elsewhere()}>
+            <Button size="sm" variant="outline" class="max-md:h-11" onClick={() => void props.takeover()} data-agent-confirm={`Moves the ${props.view.project} hub to this machine; @${owner()}'s agents stop sending cards`}>
+              Take over
+            </Button>
+          </Show>
+        </div>
+      </Show>
+      <Show when={!elsewhere()} fallback={<p class="font-mono text-[0.6875rem] text-muted-foreground">Take over to choose the agents here.</p>}>
       <Show when={props.view.standing.length} fallback={<p class="font-mono text-[0.6875rem] text-muted-foreground">This project has no standing agents yet.</p>}>
         <For each={props.view.standing}>
           {(name) => (
@@ -586,6 +602,7 @@ function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown> }
           <Input aria-label="Hours until an agent card closes" class="h-8 w-14 font-mono text-[0.75rem]" value={dueHours()} onValueChange={setDueHours} onBlur={limits} />
           <span>hours with the answers so far</span>
         </div>
+      </Show>
       </Show>
     </div>
   )

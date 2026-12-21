@@ -54,6 +54,7 @@ export type Wire =
   | { v: 1; kind: 'closed'; group: string; id: string; by: string; at: string; card: string; reason: 'answered' | 'withdrawn'; sig: string }
   | { v: 1; kind: 'join'; group: string; id: string; by: string; at: string; sign: string; box: string; github?: Github; sig: string }
   | { v: 1; kind: 'release'; group: string; id: string; by: string; at: string; card: string; how: Release; sig: string }
+  | { v: 1; kind: 'hub'; group: string; id: string; by: string; at: string; slot: string; n: number; sig: string }
 
 export const CARD_ID = /^[a-z0-9][a-z0-9.-]{2,80}$/
 export const NAME = /^[a-z0-9][a-z0-9-]{0,38}$/
@@ -111,6 +112,8 @@ export function idOf(w: Unsigned | Wire): string {
       return `closed-${w.card}`
     case 'release':
       return `release-${w.card}`
+    case 'hub':
+      return `hub-${w.slot}-${w.n}`
     case 'join':
       return `join-${w.by}-${w.sign.slice(0, 16).toLowerCase().replace(/[^a-z0-9]/g, '0')}`
   }
@@ -154,6 +157,7 @@ export function parseWire(text: string): Wire | undefined {
     return v as unknown as Wire
   }
   if (v.kind === 'join') return str(v.sign) && str(v.box) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'hub') return str(v.slot) && /^[0-9a-f]{16}$/.test(v.slot) && Number.isInteger(v.n) && (v.n as number) >= 1 ? (v as unknown as Wire) : undefined
   if (!str(v.card) || !CARD_ID.test(v.card)) return undefined
   if (v.kind === 'share' && typeof v.rev === 'number' && Array.isArray(v.to) && v.to.every(str) && sealOk(v.seal)) return v as unknown as Wire
   if (v.kind === 'answer' && typeof v.rev === 'number' && sealOk(v.seal)) return v as unknown as Wire
@@ -164,15 +168,17 @@ export function parseWire(text: string): Wire | undefined {
 
 /**
  * Why `login` may not write `w` to the relay of `group`, or undefined when he may. The relay checks only this; every
- * reader still checks the signatures. `members` names the latest member list, `shareOf` who shared a card and whom it asked.
+ * reader still checks the signatures. `members` names the latest member list, `shareOf` who shared a card and whom it asked,
+ * `hubHeld` whether a project's hub record `n` is there (a take-over follows the latest one).
  */
-export function writeRefusal(w: Wire, at: { group: string; login: string; creator: string; members: string[]; shareOf: (card: string) => { by: string; to: string[] } | undefined }): string | undefined {
+export function writeRefusal(w: Wire, at: { group: string; login: string; creator: string; members: string[]; shareOf: (card: string) => { by: string; to: string[] } | undefined; hubHeld: (slot: string, n: number) => boolean }): string | undefined {
   if (w.group !== at.group) return `the record is for group ${w.group}, not ${at.group}`
   if (w.id !== idOf(w)) return 'the record id does not match its contents'
   if (w.by !== at.login) return `a token of ${at.login} writes only records by ${at.login}`
   if (w.kind === 'join') return undefined
   if (w.kind === 'members') return at.login === at.creator ? undefined : `only @${at.creator} changes the member list`
   if (!at.members.includes(at.login)) return `@${at.login} is not on the member list yet; @${at.creator} approves him first`
+  if (w.kind === 'hub' && w.n > 1 && !at.hubHeld(w.slot, w.n - 1)) return `hub record ${w.n - 1} for this project is not on the relay; take over from the latest one`
   if (w.kind === 'closed' && at.shareOf(w.card)?.by !== at.login) return 'only the member who shared a card closes it'
   if (w.kind === 'release') {
     const share = at.shareOf(w.card)
@@ -204,6 +210,15 @@ export function parseAnswerBody(text: string): AnswerBody | undefined {
 }
 
 // ---------- the rules ----------
+
+/**
+ * Who runs each project's hub, from its `hub` records: the writer of the highest `n` wins, so a take-over is a new
+ * record that every member sees. `slot` hides the project name from the relay. `at` gives the owner at that time.
+ */
+export function hubOwner(records: Extract<Wire, { kind: 'hub' }>[], slot: string, at = '\uffff'): { owner: string; n: number; at: string } | undefined {
+  const r = records.filter((h) => h.slot === slot && h.at <= at).toSorted((a, b) => b.n - a.n)[0]
+  return r && { owner: r.by, n: r.n, at: r.at }
+}
 
 /** Whether the answers so far meet `rule`, with `asked` the members asked (everyone but the asker). */
 export function ruleMet(rule: Rule, asked: string[], answered: string[]): boolean {

@@ -154,9 +154,9 @@ const vavoCard = (card: string, extra: object = {}) => {
 
 test('a hub agent\'s card goes to every member with no press and says so; over the day\'s limit it stays home', async () => {
   standing = { ops: 9 }
-  await setHub({ agents: ['ops'], perDay: 1, dueHours: 24 })
+  await actions.hub({ agents: ['ops'], perDay: 1, dueHours: 24 }, ctx())
   messages = [5, 6].map((id) => ({ id, from: 9, to: 'user', state: 'delivered', reply: true, text: `Card ${id}`, questions }))
-  await continueBranches(host as never, { ...(await setting()), group: 'g', projects: ['proj'], hubs: { proj: { agents: ['ops'], perDay: 1, dueHours: 24 } } })
+  await continueBranches(host as never, { ...(await setting()), group: 'g', projects: ['proj'] })
   const local = JSON.parse(await readFile(join(host.home, 'circle.json'), 'utf8'))
   assert.deepEqual(Object.keys(local.shared), ['5'])
   assert.deepEqual(local.shared['5'].asked, ['maros', 'vavo'])
@@ -168,6 +168,21 @@ test('a hub agent\'s card goes to every member with no press and says so; over t
   assert.match(card.body.brief, /@ops in proj sent this card by itself/)
   assert.ok(card.body.due)
   assert.equal(view.incoming[0]?.card, card.card, 'the owner answers the agent card in his Inbox like every member')
+  assert.equal(view.hubOwner?.name, 'maros')
+})
+
+test('only the machine that runs the hub sends its agents\' cards; another founder takes over in the open', async () => {
+  const slot = (await import('node:crypto')).createHash('sha256').update('circle hub/g/proj').digest('hex').slice(0, 16)
+  const theirs = signWire<Extract<Wire, { kind: 'hub' }>>({ v: 1, kind: 'hub', group: 'g', by: 'vavo', at: '2026-12-20T00:00:00Z', slot, n: 1 }, vavo)
+  records().set(theirs.id, theirs)
+  standing = { ops: 9 }
+  await assert.rejects(actions.hub({ agents: ['ops'] }, ctx()), /@vavo's machine runs the proj hub\. Press Take over/)
+  await setHub({ agents: ['ops'], perDay: 5, dueHours: 24 })
+  await continueBranches(host as never, { ...(await setting()), group: 'g', projects: ['proj'] })
+  assert.ok(!relay.posted.some((p) => p.includes('/records')), 'no card from a machine that does not run the hub')
+  const after = await actions.takeover(null, ctx())
+  assert.equal(after.hubOwner?.name, 'maros')
+  assert.match(relay.posted.at(-1)!, /"kind":"hub".*"n":2|"n":2.*"kind":"hub"/)
 })
 
 test('a card from a conversation the owner did not name stays with him', async () => {

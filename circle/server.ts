@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
@@ -21,7 +21,7 @@ import { ConversationsApi } from '@/../../extensions/conversations/api.ts'
 import { Standing as StandingAgents } from '@/../../extensions/subagents/api.ts'
 import { aadOf, fingerprint, memberChain, newKeys, open, seal, signatureOk, signWire } from './crypto.ts'
 import type { Keys } from './crypto.ts'
-import { answersWrong, BRIEF_MAX, CARD_ID, NAME, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, idOf, limited, NOTE_MAX, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
+import { answersWrong, BRIEF_MAX, CARD_ID, NAME, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, hubOwner, idOf, limited, NOTE_MAX, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
 import type { Answer, AnswerBody, End, Github, Given, Member, Members, Release, Rule, ShareBody, Wire } from './records.ts'
 
 /**
@@ -49,6 +49,8 @@ type Setting = {
 }
 export type Hub = { agents: string[]; perDay: number; dueHours: number }
 const HUB_DEFAULT = { perDay: 5, dueHours: 72 }
+/** A project's hub on the relay: a hash, so the relay does not see the project name. */
+const slotOf = (group: string, project: string) => createHash('sha256').update(`circle hub/${group}/${project}`).digest('hex').slice(0, 16)
 type Joined = Setting & { me: string; creator: string; creatorFingerprint: string }
 const joined = (s: Setting): s is Joined => !!(s.me && s.creator && s.creatorFingerprint)
 
@@ -204,6 +206,8 @@ export type View = {
   refused: { id: string; why: string }[]
   /** This project's hub setting, and the standing agents it can name. */
   hub?: Hub
+  /** Whose machine runs this project's hub, from the relay; only his hub agents' cards count. */
+  hubOwner?: { name: string; at: string }
   standing: string[]
 }
 
@@ -232,7 +236,8 @@ function derive(state: State, setting: Joined, keys: Keys) {
   const { list, refused } = memberChain(lists, setting.creator, setting.creatorFingerprint)
   refused.push(...wrongId.map((r) => ({ id: r.id, why: 'its id does not match its contents' })))
   const cards = new Map<string, CardView>()
-  if (!list) return { list, cards, refused, joins: [] as Extract<Wire, { kind: 'join' }>[] }
+  const hubs: Extract<Wire, { kind: 'hub' }>[] = []
+  if (!list) return { list, cards, refused, hubs, joins: [] as Extract<Wire, { kind: 'join' }>[] }
   const member = (name: string) => list.members.find((m) => m.name === name)
   const openIt = (r: Wire & { seal: { keys: object } }) => {
     const hit = state.opened.get(r.id)
@@ -247,6 +252,7 @@ function derive(state: State, setting: Joined, keys: Keys) {
     if (reason) refused.push({ id: r.id, why: reason })
     return !reason
   }
+  for (const r of all) if (r.kind === 'hub' && check(r, () => undefined)) hubs.push(r)
   for (const r of all) {
     if (r.kind !== 'share' || !check(r, () => (r.rev !== 1 ? 'an unknown revision' : undefined))) continue
     if (!r.to.includes(setting.me) && r.by !== setting.me) continue
@@ -254,6 +260,8 @@ function derive(state: State, setting: Joined, keys: Keys) {
       const [first, ...images] = openIt(r)
       const body = parseShareBody(first!.toString('utf8'))
       if (!body) throw new Error('not a circle card')
+      const owner = body.auto && hubOwner(hubs, slotOf(setting.group, body.project), r.at)?.owner
+      if (body.auto && owner !== r.by) throw new Error(`an agent card from ${r.by}, but ${owner ? `@${owner}` : 'nobody'} runs the ${body.project} hub`)
       cards.set(r.card, { card: r.card, from: r.by, at: r.at, body, images: images.length, asked: r.to, answers: [] })
     } catch (error) {
       refused.push({ id: r.id, why: `cannot open it: ${(error as Error).message}` })
@@ -284,7 +292,7 @@ function derive(state: State, setting: Joined, keys: Keys) {
     }
   }
   const joins = all.filter((r): r is Extract<Wire, { kind: 'join' }> => r.kind === 'join' && !!r.github && r.github.login === r.by && signatureOk(r, r.sign))
-  return { list, cards, refused, joins }
+  return { list, cards, refused, joins, hubs }
 }
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z')
@@ -304,7 +312,7 @@ async function view(host: ExtensionHost): Promise<View> {
   if (!joined(setting) || !token || !keys) return { ...base, ...signedIn, stage: 'signin' }
   const local = await readLocal(host)
   const waitingShares = local.pending.filter((w) => w.kind === 'share' && !state.records.has(w.id)).map((w) => [w.id, w] as const)
-  const { list, cards, refused, joins } = derive({ ...state, records: new Map([...state.records, ...waitingShares]) }, setting, keys)
+  const { list, cards, refused, joins, hubs } = derive({ ...state, records: new Map([...state.records, ...waitingShares]) }, setting, keys)
   const avatarOf = (name: string) => joins.findLast((j) => j.by === name)?.github?.avatar
   const person = (m: Member): Person => {
     const avatar = m.avatar ?? avatarOf(m.name)
@@ -349,7 +357,8 @@ async function view(host: ExtensionHost): Promise<View> {
   }
   const standing = Object.keys((await host.harness().snapshot(StandingAgents, ROOT_CONVERSATION_ID, context)) ?? {})
   const hub = setting.hubs[project]
-  return { ...common, stage: 'member', enabled, requests, incoming, outgoing, standing, ...(hub ? { hub } : {}) }
+  const runs = hubOwner(hubs, slotOf(setting.group, project))
+  return { ...common, stage: 'member', enabled, requests, incoming, outgoing, standing, ...(hub ? { hub } : {}), ...(runs ? { hubOwner: { name: runs.owner, at: runs.at } } : {}) }
 }
 
 /** Whether the creator removed `j.by` after `j` was asked: a list since then drops him from the one before. */
@@ -381,6 +390,7 @@ async function post(setting: Joined, token: string, w: Wire): Promise<boolean> {
   const got = (await response.json().catch(() => ({}))) as { error?: string; sig?: string }
   if (response.status === 409 && (got.sig === w.sig || w.kind === 'join' || w.kind === 'closed')) return true
   if (response.status === 409 && w.kind === 'release') throw new Error('Another member released this card first')
+  if (response.status === 409 && w.kind === 'hub') throw new Error('Another founder took over this hub first: open Settings → Circle to see who runs it')
   if (response.status === 409) throw new Error(`The relay already holds a different ${w.id}: open Settings → Circle to see the current state, then try again`)
   if (response.status >= 500) return false
   throw new Error(`The relay refused ${w.id}: ${got.error ?? `HTTP ${response.status}`}`)
@@ -519,9 +529,11 @@ export function continueBranches(host: ExtensionHost, setting: Joined) {
 async function continueOnce(host: ExtensionHost, setting: Joined) {
   const { token, keys } = await secretsOf(host, setting.group)
   if (!token || !keys) return
-  const { cards, list } = derive(stateOf(host), setting, keys)
+  const derived = derive(stateOf(host), setting, keys)
+  const { cards, list } = derived
   const log = await host.harness().snapshot(Messages, ROOT_CONVERSATION_ID, context)
-  if (list) await shareAgentCards(host, setting, token, keys, list, log?.messages ?? [])
+  const owner = hubOwner(derived.hubs, slotOf(setting.group, projectName(host)))?.owner
+  if (list && owner === setting.me) await shareAgentCards(host, setting, token, keys, list, log?.messages ?? [])
   const local = await readLocal(host)
   for (const [id, s] of Object.entries(local.shared)) {
     if (s.closed) continue
@@ -716,13 +728,20 @@ const personOnly = (ctx: ActionContext) => {
   if (ctx.by.source !== 'person') throw new Error('Only a person shares a card with the circle or answers one: press the button yourself')
 }
 
+async function claimHub(host: ExtensionHost, setting: Joined, token: string, keys: Keys, project: string, n: number) {
+  const w = signWire<Extract<Wire, { kind: 'hub' }>>({ v: 1, kind: 'hub', group: setting.group, by: setting.me, at: now(), slot: slotOf(setting.group, project), n }, keys)
+  if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; try again when it is back')
+  stateOf(host).records.set(w.id, w)
+  await changed(host, setting.group)
+}
+
 async function ready(host: ExtensionHost) {
   const setting = await settingOf(host)
   const { token, keys } = await secretsOf(host, setting?.group)
   if (!setting || !joined(setting) || !token || !keys) throw new Error('Join the circle first: Settings → Circle')
-  const { list, cards, joins } = derive(stateOf(host), setting, keys)
+  const { list, cards, joins, hubs } = derive(stateOf(host), setting, keys)
   if (!list) throw new Error(`No verified member list yet from @${setting.creator}`)
-  return { setting, token, keys, list, cards, joins }
+  return { setting, token, keys, list, cards, joins, hubs }
 }
 
 async function openMessage(host: ExtensionHost, messageId: unknown) {
@@ -947,14 +966,28 @@ export const actions = {
     const dueHours = a.dueHours === undefined ? HUB_DEFAULT.dueHours : Number(a.dueHours)
     if (!Number.isInteger(perDay) || perDay < 1 || perDay > 50) throw new Error('perDay is a whole number from 1 to 50')
     if (!Number.isInteger(dueHours) || dueHours < 1 || dueHours > DUE_MAX_DAYS * 24) throw new Error(`dueHours is a whole number from 1 to ${DUE_MAX_DAYS * 24}`)
-    const { setting } = await ready(ctx.host)
+    const { setting, token, keys, hubs } = await ready(ctx.host)
     const project = projectName(ctx.host)
+    const runs = hubOwner(hubs, slotOf(setting.group, project))
+    if (agents.length && runs && runs.owner !== setting.me) throw new Error(`@${runs.owner}'s machine runs the ${project} hub. Press Take over to move it here`)
+    if (agents.length && !runs) await claimHub(ctx.host, setting, token, keys, project, 1)
     await writeSetting(ctx.host, setting.group, (c) => {
       const hubs = { ...((c.hubs as Setting['hubs'] | undefined) ?? {}) }
       if (agents.length) hubs[project] = { agents, perDay, dueHours }
       else delete hubs[project]
       c.hubs = hubs as unknown as JsonObject
     })
+    return view(ctx.host)
+  },
+  /** Moves this project's hub to this machine: a new signed hub record every member sees; the old owner's agents stop sending. */
+  async takeover(_args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const { setting, token, keys, hubs } = await ready(ctx.host)
+    const project = projectName(ctx.host)
+    const runs = hubOwner(hubs, slotOf(setting.group, project))
+    if (!runs) throw new Error('Nobody runs this hub yet: check an agent under Agents may ask the circle')
+    if (runs.owner === setting.me) throw new Error('This machine runs the hub already')
+    await claimHub(ctx.host, setting, token, keys, project, runs.n + 1)
     return view(ctx.host)
   },
   /** `{ card, how }`: ends a card before its rule is met, `send` with the answers so far or `withdraw` with no decision. */

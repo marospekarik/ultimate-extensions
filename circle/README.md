@@ -41,7 +41,10 @@ rule you picked is met, with every answer in one input.
 - **Company hub.** Settings → Circle → **Agents may ask the circle** names standing agents of this project (for
   example `@ops`, the one the automations wake). Their open cards go to every member with no press, the owner
   included, who answers like the others. Each card shows "Sent by @ops in <project> on <owner>'s machine. No person
-  reviewed it." At most N a day (default 5); above that a card stays with the owner, with a notice. Agents never
+  reviewed it." At most N a day (default 5); above that a card stays with the owner, with a notice. One founder's
+  machine runs a project's hub: the first to turn it on writes a signed `hub` record, and the others see "The hub runs
+  on @maros's machine" with **Take over**, which writes the next record. Every member refuses an agent card from a
+  machine that did not run the hub when it sent it. The relay sees a hash of the project name, not the name. Agents never
   answer, step out, send now, withdraw or change this setting.
 - **Person only.** Brief, share, answer, release and the hub setting refuse an agent's call.
 - **Relay rules.** The relay takes a record only when its id matches its contents and its group matches the URL. Only
