@@ -11,7 +11,7 @@ import type { Keys } from '../crypto.ts'
 import { inviteCode } from '../invite.ts'
 import type { Question, Wire } from '../records.ts'
 
-const { actions } = await import('../server.ts')
+const { actions, continueBranches } = await import('../server.ts')
 
 type Handler = (path: string, body: string, res: ServerResponse) => void
 let dir: string
@@ -22,6 +22,9 @@ const vavo = newKeys()
 const person = { by: { source: 'person' } } as const
 const questions: Question[] = [{ ref: '1', text: 'Which?', kind: 'choice', options: [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }] }]
 
+const answered: { id: number; text: string }[] = []
+let messages: unknown[]
+let standing: { [name: string]: number }
 function makeHost() {
   const resources = new Map<string, unknown>()
   return {
@@ -33,9 +36,9 @@ function makeHost() {
     emit: () => undefined,
     harness: () => ({
       commit: async () => undefined,
-      snapshot: async () => ({ messages: [{ id: 5, from: 9, to: 'user', state: 'delivered', reply: true, text: 'Pick one', questions }] }),
+      snapshot: async (doc: { definition: { kind: string } }) => (doc.definition.kind === 'ultimate.standing-agents' ? standing : { messages }),
     }),
-    need: () => ({ answer: async () => undefined }),
+    need: () => ({ answer: async (id: number, text: string) => void answered.push({ id, text }) }),
     conversations: () => [],
   }
 }
@@ -64,6 +67,9 @@ beforeEach(async () => {
   await writeFile(join(dir, '.ultimate/circle/token-g'), 'token-of-maros-0123456789')
   await writeFile(join(dir, '.ultimate/settings.json'), JSON.stringify({ circle: { groups: { g: { relay: relay.url, clientId: 'cid', projects: ['proj'], me: 'maros', creator: 'maros', creatorFingerprint: fingerprint(me) } } } }))
   host = makeHost()
+  answered.length = 0
+  standing = {}
+  messages = [{ id: 5, from: 9, to: 'user', state: 'delivered', reply: true, text: 'Pick one', questions }]
   const first = list(1, [['maros', me], ['vavo', vavo]])
   records().set(first.id, first)
 })
@@ -130,4 +136,75 @@ test('a failed revoke keeps the member on the list, so pressing Remove again fin
   relay.handle = (path, _b, res) => res.writeHead(200).end(path.endsWith('/revoke') ? '{"revoked":"vavo"}' : '{"seq":2}')
   const after = await actions.remove({ name: 'vavo' }, ctx())
   assert.deepEqual(after.members.map((m) => m.name), ['maros'])
+})
+
+const setHub = async (hub: object) => {
+  const path = join(dir, '.ultimate/settings.json')
+  const all = JSON.parse(await readFile(path, 'utf8'))
+  all.circle.groups.g.hubs = { proj: hub }
+  await writeFile(path, JSON.stringify(all))
+}
+const setting = async () => JSON.parse(await readFile(join(dir, '.ultimate/settings.json'), 'utf8')).circle.groups.g
+const vavoCard = (card: string, extra: object = {}) => {
+  const body = { project: 'proj', branch: '#1', text: 't', questions, picks: [], brief: 'b', rule: 'all', ...extra }
+  const id = `share-${card}-1`
+  const w = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: 'now', card, rev: 1, to: ['maros'], seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], aadOf('g', id)) }, vavo)
+  records().set(w.id, w)
+}
+
+test('a hub agent\'s card goes to every member with no press and says so; over the day\'s limit it stays home', async () => {
+  standing = { ops: 9 }
+  await setHub({ agents: ['ops'], perDay: 1, dueHours: 24 })
+  messages = [5, 6].map((id) => ({ id, from: 9, to: 'user', state: 'delivered', reply: true, text: `Card ${id}`, questions }))
+  await continueBranches(host as never, { ...(await setting()), group: 'g', projects: ['proj'], hubs: { proj: { agents: ['ops'], perDay: 1, dueHours: 24 } } })
+  const local = JSON.parse(await readFile(join(host.home, 'circle.json'), 'utf8'))
+  assert.deepEqual(Object.keys(local.shared), ['5'])
+  assert.deepEqual(local.shared['5'].asked, ['maros', 'vavo'])
+  assert.equal(local.shared['5'].agent, true)
+  assert.deepEqual(local.held, [6])
+  const view = await actions.state(undefined, ctx())
+  const card = view.outgoing['5']!
+  assert.deepEqual(card.body.auto, { agent: 'ops', conversation: 9 })
+  assert.match(card.body.brief, /@ops in proj sent this card by itself/)
+  assert.ok(card.body.due)
+  assert.equal(view.incoming[0]?.card, card.card, 'the owner answers the agent card in his Inbox like every member')
+})
+
+test('a card from a conversation the owner did not name stays with him', async () => {
+  standing = { ops: 9 }
+  await setHub({ agents: ['scout'], perDay: 5, dueHours: 24 })
+  await continueBranches(host as never, { ...(await setting()), group: 'g', projects: ['proj'], hubs: { proj: { agents: ['scout'], perDay: 5, dueHours: 24 } } })
+  assert.ok(!relay.posted.some((p) => p.includes('/records')))
+})
+
+test('only a person sets which agents may ask the circle', async () => {
+  await assert.rejects(actions.hub({ agents: ['ops'] }, { host, by: { source: 'agent' } } as never), /Only a person/)
+  await actions.hub({ agents: ['ops'], perDay: 3 }, ctx())
+  assert.deepEqual((await setting()).hubs.proj, { agents: ['ops'], perDay: 3, dueHours: 72 })
+  await actions.hub({ agents: [] }, ctx())
+  assert.deepEqual((await setting()).hubs, {})
+})
+
+test('a member steps out, sends with the answers so far only after he answered, and withdraws', async () => {
+  vavoCard('c-s')
+  await assert.rejects(actions.release({ card: 'c-s', how: 'send' }, ctx()), /Answer or step out first/)
+  await assert.rejects(actions.release({ card: 'c-s', how: 'withdraw' }, { host, by: { source: 'agent' } } as never), /Only a person/)
+  await actions.answer({ card: 'c-s', abstain: true, note: 'not my call' }, ctx())
+  const sent = await actions.release({ card: 'c-s', how: 'withdraw' }, ctx())
+  assert.equal(sent.sent, true)
+  const posted = relay.posted.filter((p) => p.includes('/records')).map((p) => JSON.parse(p.slice(p.indexOf(' ') + 1)))
+  assert.deepEqual(posted.map((w) => w.kind), ['answer', 'release'])
+  assert.equal(posted[1].how, 'withdraw')
+})
+
+test('a card whose deadline passed continues the branch with the answers so far', async () => {
+  const body = { project: 'proj', branch: '#9', text: 't', questions, picks: [], brief: 'b', rule: 'all', due: '2026-01-01T00:00:00Z' }
+  const w = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'maros', at: 'now', card: 'c-d', rev: 1, to: ['vavo'], seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], aadOf('g', 'share-c-d-1')) }, me)
+  records().set(w.id, w)
+  await mkdir(host.home, { recursive: true })
+  await writeFile(join(host.home, 'circle.json'), JSON.stringify({ shared: { 5: { card: 'c-d', at: 'now', rule: 'all', asked: ['vavo'] } }, pending: [], held: [] }))
+  await continueBranches(host as never, { ...(await setting()), group: 'g', projects: ['proj'], hubs: {} })
+  assert.equal(answered[0]?.id, 5)
+  assert.match(answered[0]!.text, /deadline passed/)
+  assert.match(answered[0]!.text, /Not answered yet: vavo/)
 })

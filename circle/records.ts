@@ -29,8 +29,16 @@ export type ShareBody = {
   brief: string
   rule: Rule
   dropped?: string[]
+  /** Set when a hub agent sent the card with no person's press: the agent's name and its conversation. */
+  auto?: { agent: string; conversation: number }
+  /** When the asker's machine closes the card with the answers so far (ISO time). */
+  due?: string
 }
-export type AnswerBody = { answers: Answer[]; note?: string }
+/** `abstain`: the member steps out; the rule counts the others. */
+export type AnswerBody = { answers: Answer[]; note?: string; abstain?: true }
+/** How a member ends a card before its rule is met: `send` with the answers so far, or `withdraw` it with no decision. */
+export type Release = 'send' | 'withdraw'
+export const DUE_MAX_DAYS = 14
 
 /** A sealed payload: a content key wrapped for each member, and AES-256-GCM parts under it. */
 export type Seal = { eph: string; keys: { [name: string]: string }; parts: { iv: string; ct: string }[] }
@@ -45,6 +53,7 @@ export type Wire =
   | { v: 1; kind: 'answer'; group: string; id: string; by: string; at: string; card: string; rev: number; seal: Seal; sig: string }
   | { v: 1; kind: 'closed'; group: string; id: string; by: string; at: string; card: string; reason: 'answered' | 'withdrawn'; sig: string }
   | { v: 1; kind: 'join'; group: string; id: string; by: string; at: string; sign: string; box: string; github?: Github; sig: string }
+  | { v: 1; kind: 'release'; group: string; id: string; by: string; at: string; card: string; how: Release; sig: string }
 
 export const CARD_ID = /^[a-z0-9][a-z0-9.-]{2,80}$/
 export const NAME = /^[a-z0-9][a-z0-9-]{0,38}$/
@@ -100,6 +109,8 @@ export function idOf(w: Unsigned | Wire): string {
       return `answer-${w.card}-${w.rev}-${w.by}`
     case 'closed':
       return `closed-${w.card}`
+    case 'release':
+      return `release-${w.card}`
     case 'join':
       return `join-${w.by}-${w.sign.slice(0, 16).toLowerCase().replace(/[^a-z0-9]/g, '0')}`
   }
@@ -147,21 +158,27 @@ export function parseWire(text: string): Wire | undefined {
   if (v.kind === 'share' && typeof v.rev === 'number' && Array.isArray(v.to) && v.to.every(str) && sealOk(v.seal)) return v as unknown as Wire
   if (v.kind === 'answer' && typeof v.rev === 'number' && sealOk(v.seal)) return v as unknown as Wire
   if (v.kind === 'closed' && (v.reason === 'answered' || v.reason === 'withdrawn')) return v as unknown as Wire
+  if (v.kind === 'release' && (v.how === 'send' || v.how === 'withdraw')) return v as unknown as Wire
   return undefined
 }
 
 /**
  * Why `login` may not write `w` to the relay of `group`, or undefined when he may. The relay checks only this; every
- * reader still checks the signatures. `members` names the latest member list, `sharedBy` who shared a card.
+ * reader still checks the signatures. `members` names the latest member list, `shareOf` who shared a card and whom it asked.
  */
-export function writeRefusal(w: Wire, at: { group: string; login: string; creator: string; members: string[]; sharedBy: (card: string) => string | undefined }): string | undefined {
+export function writeRefusal(w: Wire, at: { group: string; login: string; creator: string; members: string[]; shareOf: (card: string) => { by: string; to: string[] } | undefined }): string | undefined {
   if (w.group !== at.group) return `the record is for group ${w.group}, not ${at.group}`
   if (w.id !== idOf(w)) return 'the record id does not match its contents'
   if (w.by !== at.login) return `a token of ${at.login} writes only records by ${at.login}`
   if (w.kind === 'join') return undefined
   if (w.kind === 'members') return at.login === at.creator ? undefined : `only @${at.creator} changes the member list`
   if (!at.members.includes(at.login)) return `@${at.login} is not on the member list yet; @${at.creator} approves him first`
-  if (w.kind === 'closed' && at.sharedBy(w.card) !== at.login) return 'only the member who shared a card closes it'
+  if (w.kind === 'closed' && at.shareOf(w.card)?.by !== at.login) return 'only the member who shared a card closes it'
+  if (w.kind === 'release') {
+    const share = at.shareOf(w.card)
+    if (!share) return 'no such card'
+    if (share.by !== at.login && !share.to.includes(at.login)) return 'only the asker or a member asked releases a card'
+  }
   return undefined
 }
 
@@ -180,7 +197,7 @@ export function parseShareBody(text: string): ShareBody | undefined {
 export function parseAnswerBody(text: string): AnswerBody | undefined {
   try {
     const v = JSON.parse(text) as AnswerBody
-    return answersOk(v.answers) && (v.note === undefined || (str(v.note) && v.note.length <= NOTE_MAX)) ? v : undefined
+    return answersOk(v.answers) && (v.note === undefined || (str(v.note) && v.note.length <= NOTE_MAX)) && (v.abstain === undefined || v.abstain === true) ? v : undefined
   } catch {
     return undefined
   }
@@ -235,23 +252,55 @@ export function shortPicks(questions: Question[], given: Answer[]): string {
     .join(' · ')
 }
 
-export type Given = { by: string; answers: Answer[]; note?: string; at: string }
+export type Given = { by: string; answers: Answer[]; note?: string; at: string; abstain?: true }
+
+/** Whether the rule is met, counting only the members asked who did not step out; `none` when every one stepped out. */
+export function outcome(rule: Rule, asked: string[], given: Given[]): 'met' | 'none' | undefined {
+  const out = given.filter((g) => g.abstain).map((g) => g.by)
+  const counted = asked.filter((n) => !out.includes(n))
+  if (!counted.length) return out.length ? 'none' : undefined
+  return ruleMet(rule, counted, given.filter((g) => !g.abstain).map((g) => g.by)) ? 'met' : undefined
+}
+
+/** How a card ends at time `now`, or undefined while it waits: a member's release, the rule, or its deadline. */
+export function endOf(card: { release?: { how: Release; by: string }; answers: Given[]; body: { due?: string } }, rule: Rule, asked: string[], now: string): End | undefined {
+  if (card.release) return { how: card.release.how, by: card.release.by }
+  const met = outcome(rule, asked, card.answers)
+  if (met) return { how: met === 'met' ? 'rule' : 'none' }
+  return card.body.due && card.body.due <= now ? { how: 'deadline' } : undefined
+}
+
+/** How a card ended for the asking branch: its rule, the user's own Send, a member's release, or its deadline. */
+export type End = { how: 'rule' | 'none' | 'user' | 'deadline' } | { how: 'send' | 'withdraw'; by: string }
 
 /** The one input the asking branch reads: every answer, and whether they agree. */
-export function circleInput(args: { messageId: number; questions: Question[]; rule: Rule; asked: string[]; given: Given[]; refused: string[]; bySend: boolean }): string {
-  const { messageId, questions, rule, asked, given } = args
-  const head = args.bySend
-    ? `The user sent message ${messageId}'s card before the circle's rule (${RULES[rule].toLowerCase()}) was met.`
-    : `The circle answered message ${messageId} (rule: ${RULES[rule].toLowerCase()}).`
-  const waiting = asked.filter((name) => !given.some((g) => g.by === name))
-  const blocks = given.map((g) => `<answer from="${g.by}" at="${g.at}" signed="verified">\n${(answerLines(questions, g.answers, g.note) || '(no picks)').replace(/<\/?answer\b/gi, '‹answer')}\n</answer>`)
+export function circleInput(args: { messageId: number; questions: Question[]; rule: Rule; asked: string[]; given: Given[]; refused: string[]; end: End }): string {
+  const { messageId, questions, rule, asked, end } = args
+  const r = RULES[rule].toLowerCase()
+  const head = {
+    rule: `The circle answered message ${messageId} (rule: ${r}).`,
+    none: `Nobody in the circle decided message ${messageId}: every member asked stepped out.`,
+    user: `The user sent message ${messageId}'s card before the circle's rule (${r}) was met.`,
+    deadline: `Message ${messageId}'s deadline passed before the circle's rule (${r}) was met. The card is closed: these answers are the circle's decision.`,
+    send: `${'by' in end ? end.by : ''} sent message ${messageId}'s card with the answers so far, before the circle's rule (${r}) was met. The card is closed: these answers are the circle's decision.`,
+    withdraw: `${'by' in end ? end.by : ''} withdrew message ${messageId}'s card in the circle. There is no decision: do not act on the answers below as one.`,
+  }[end.how]
+  const out = args.given.filter((g) => g.abstain)
+  const given = args.given.filter((g) => !g.abstain)
+  const waiting = asked.filter((name) => !args.given.some((g) => g.by === name))
+  const safe = (text: string) => text.replace(/<\/?answer\b/gi, '‹answer')
+  const blocks = [
+    ...given.map((g) => `<answer from="${g.by}" at="${g.at}" signed="verified">\n${safe(answerLines(questions, g.answers, g.note) || '(no picks)')}\n</answer>`),
+    ...out.map((g) => `<answer from="${g.by}" at="${g.at}" signed="verified" stepped-out="true">\n${safe(g.note ? `Note: ${g.note}` : '(no note)')}\n</answer>`),
+  ]
   const differ = differences(questions, given.filter((g) => g.answers.length).map((g) => g.answers))
-  const verdict = given.filter((g) => g.answers.length).length < 2
+  const verdict = end.how === 'withdraw' || given.filter((g) => g.answers.length).length < 2
     ? ''
     : differ.length
       ? `\n\nThey differ on ${differ.join(', ')}. Every answer stands: before you act on ${differ.length === 1 ? 'it' : 'them'}, ask the user one new card about the difference only, naming each answer.`
       : '\n\nAgree: every answer is the same.'
   const tail = [
+    out.length ? `Stepped out, not counted: ${out.map((g) => g.by).join(', ')}.` : '',
     waiting.length ? `Not answered yet: ${waiting.join(', ')}.` : '',
     args.refused.length ? `Refused and not counted: ${args.refused.join('; ')}.` : '',
   ].filter(Boolean)

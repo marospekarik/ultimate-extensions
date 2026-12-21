@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { Check, CircleAlert, Clock, Copy, LogIn, Send, Share, Users, X } from '@lucide/solid'
+import { Bot, Check, CircleAlert, Clock, Copy, LogIn, LogOut, Send, Share, Undo2, Users, X } from '@lucide/solid'
 import { createMemo, createSignal, For, mapArray, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button.solid.tsx'
 import { Input, Textarea } from '@/components/ui/input.solid.tsx'
 import { CopyValue } from '@/components/ui/copy-value.solid.tsx'
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control.solid.tsx'
+import { Checkbox } from '@/components/ui/checkbox.solid.tsx'
 import { ToolImage } from '@/components/ai/tool.solid.tsx'
 import { Markdown } from '@/components/markdown/markdown.solid.tsx'
 import { actionRef, api, definePoint, defineWebExtension, errorMessage, keepLast, provide, ROOT, useAction, useCopy, useEvents, useUiState, writingAs } from '@/sdk/solid'
@@ -17,18 +18,22 @@ import type { Message } from '@/../../extensions/messages/refs.ts'
 import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
 import { settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
 import { cardMessageId, RULES, shortPicks } from './records.ts'
-import type { Answer, Rule } from './records.ts'
+import type { Answer, Release, Rule } from './records.ts'
 import { CircleChanged } from './refs.ts'
-import type { CardView, Person, View } from './server.ts'
+import type { CardView, Hub, Person, View } from './server.ts'
 
 const StateAction = actionRef<null, View>('circle', 'state')
 const ImageAction = actionRef<{ card: string; n: number }, { data: string; mimeType: string }>('circle', 'image')
 /** A person only: a draft brief from the asking branch. */
 const BriefAction = actionRef<{ messageId: number }, { brief: string }>('circle', 'brief')
 /** A person only: seals open card `messageId` for every member and sends it with the reviewed brief and the rule. */
-const ShareAction = actionRef<{ messageId: number; picks: Answer[]; note?: string; brief: string; rule: Rule }, { card: string; sent: boolean; dropped: string[] }>('circle', 'share')
+const ShareAction = actionRef<{ messageId: number; picks: Answer[]; note?: string; brief: string; rule: Rule; dueHours?: number }, { card: string; sent: boolean; dropped: string[] }>('circle', 'share')
 /** A person only: this member's signed answer. */
-const AnswerAction = actionRef<{ card: string; answers?: Answer[]; note?: string }, { sent: boolean }>('circle', 'answer')
+const AnswerAction = actionRef<{ card: string; answers?: Answer[]; note?: string; abstain?: true }, { sent: boolean }>('circle', 'answer')
+/** A person only: ends a card before its rule, with the answers so far (`send`) or with no decision (`withdraw`). */
+const ReleaseAction = actionRef<{ card: string; how: Release }, { sent: boolean }>('circle', 'release')
+/** A person only: the standing agents of this project whose cards go to the circle with no press. */
+const HubAction = actionRef<{ agents: string[]; perDay?: number; dueHours?: number }, View>('circle', 'hub')
 /** A person only: starts a circle he creates. */
 const CreateAction = actionRef<{ relay: string; group: string; clientId: string }, View>('circle', 'create')
 /** A person only: joins the circle an invite code names. */
@@ -97,6 +102,7 @@ function AskCircle(props: { message: Message }) {
   const [step, setStep] = createSignal<'idle' | 'writing' | 'review' | 'sending'>('idle')
   const [brief, setBrief] = createSignal('')
   const [rule, setRule] = createSignal<Rule>('all')
+  const [due, setDue] = createSignal('0')
   const [error, setError] = createSignal<string>()
   const open = () => props.message.to === 'user' && props.message.reply && props.message.state === 'delivered' && props.message.id > 0
   const shared = () => view.data()?.outgoing[String(props.message.id)]
@@ -122,7 +128,7 @@ function AskCircle(props: { message: Message }) {
       setStep('sending')
       const note = draft().note.trim()
       const picks = answered(props.message.questions ?? [], draft().drafts)
-      await api.action(ShareAction, { messageId: props.message.id, picks, ...(note ? { note } : {}), brief: brief(), rule: rule() }, { conversationId: ROOT })
+      await api.action(ShareAction, { messageId: props.message.id, picks, ...(note ? { note } : {}), brief: brief(), rule: rule(), ...(Number(due()) ? { dueHours: Number(due()) } : {}) }, { conversationId: ROOT })
       await view.refetch()
       setStep('idle')
     }, 'review')
@@ -155,6 +161,10 @@ function AskCircle(props: { message: Message }) {
               <SegmentedControl<Rule> aria-label="Continue when" bind={[rule, setRule]}>
                 <For each={Object.keys(RULES) as Rule[]}>{(r) => <SegmentedControlItem value={r} class="max-md:h-9">{r === 'all' ? 'all answered' : r === 'any' ? 'any one' : 'majority'}</SegmentedControlItem>}</For>
               </SegmentedControl>
+              <span>· closes</span>
+              <SegmentedControl<string> aria-label="Closes with the answers so far" bind={[due, setDue]}>
+                <For each={[['0', 'never'], ['24', 'in 1 day'], ['72', 'in 3 days'], ['168', 'in 7 days']]}>{([h, label]) => <SegmentedControlItem value={h!} class="max-md:h-9">{label}</SegmentedControlItem>}</For>
+              </SegmentedControl>
               <span class="flex-1" />
               <Button size="sm" class="h-7 px-2.5 text-[12px] max-md:h-11" disabled={step() === 'sending' || !brief().trim()} onClick={send} data-agent-confirm="Sends this card, your picks and the brief to every member of the circle">
                 <Send class="size-3" /> {step() === 'sending' ? 'Sending…' : 'Send to the circle'}
@@ -178,17 +188,88 @@ function AskCircle(props: { message: Message }) {
 function Status(props: { card: CardView; rule: Rule; view: View | undefined }) {
   const waiting = () => props.card.asked.filter((n) => !props.card.answers.some((a) => a.by === n))
   const avatar = (name: string) => props.view?.members.find((m) => m.name === name)?.avatar
+  const decided = () => props.card.answers.filter((a) => !a.abstain)
+  const out = () => props.card.answers.filter((a) => a.abstain)
   return (
     <>
-      <Line icon={<Faces names={props.card.asked} view={props.view} done={props.card.answers.map((a) => a.by)} />}>
+      <Show when={props.card.body.auto}>{(auto) => <AgentStrip agent={auto().agent} project={props.card.body.project} from={props.card.from} own />}</Show>
+      <Line icon={<Faces names={props.card.asked} view={props.view} done={decided().map((a) => a.by)} />}>
         With the circle · continues when {RULES[props.rule].toLowerCase()}
-        <Show when={props.card.answers.length}> · answered: {props.card.answers.map((a) => cap(a.by)).join(', ')}</Show>
+        <Show when={decided().length}> · answered: {decided().map((a) => cap(a.by)).join(', ')}</Show>
+        <Show when={out().length}> · stepped out: {out().map((a) => cap(a.by)).join(', ')}</Show>
         <Show when={waiting().length}> · waiting for {waiting().map(cap).join(', ')}</Show>
+        <Show when={props.card.body.due}>{(due) => <> · <Due at={due()} /></>}</Show>
       </Line>
+      <Show when={props.card.release}>{(r) => <ReleasedLine how={r().how} by={r().by} />}</Show>
+      <Show when={props.card.body.auto && props.card.asked.includes(props.view?.me ?? '')}>
+        <Line icon={<Users class="size-3" />}>You answer it in your Inbox as one founder. Send here closes it now with the answers so far.</Line>
+      </Show>
       <For each={props.card.answers.filter((a) => a.note)}>
-        {(a) => <Line icon={<Avatar name={a.by} avatar={avatar(a.by)} />} class="text-foreground">{cap(a.by)}: “{a.note}”</Line>}
+        {(a) => <Line icon={<Avatar name={a.by} avatar={avatar(a.by)} />} class="text-foreground">{cap(a.by)}{a.abstain ? ' stepped out' : ''}: “{a.note}”</Line>}
       </For>
     </>
+  )
+}
+
+/** Every agent-sent card says so, on every founder's screen. */
+function AgentStrip(props: { agent: string; project: string; from: string; own?: boolean }) {
+  return (
+    <div class="flex items-center gap-2 border-t border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-mono text-[0.6875rem] text-amber-700 first:border-t-0 dark:text-amber-400" data-circle-agent>
+      <Bot class="size-3 shrink-0" />
+      <span>Sent by @{props.agent} in {props.project} on {props.own ? 'this' : `${cap(props.from)}’s`} machine. No person reviewed it.</span>
+    </div>
+  )
+}
+
+function Due(props: { at: string }) {
+  const text = () => new Date(props.at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  return <span data-circle-due>closes {text()} with the answers so far</span>
+}
+
+function ReleasedLine(props: { how: Release; by: string }) {
+  return (
+    <Line icon={props.how === 'send' ? <Send class="size-3" /> : <Undo2 class="size-3" />} class="text-foreground">
+      {cap(props.by)} {props.how === 'send' ? 'sent it with the answers so far' : 'withdrew it: no decision'}
+    </Line>
+  )
+}
+
+/** Step out, Send now and Withdraw: the ways a founder gets a card unstuck. */
+function Unstick(props: { card: View['incoming'][number]; me: string | undefined }) {
+  const [error, setError] = createSignal<string>()
+  const [note, setNote] = createSignal('')
+  const [stepping, setStepping] = createSignal(false)
+  const release = (how: Release) => call(() => api.action(ReleaseAction, { card: props.card.card, how }, { conversationId: ROOT }), setError)
+  const stepOut = () => call(async () => {
+    await api.action(AnswerAction, { card: props.card.card, abstain: true, ...(note().trim() ? { note: note().trim() } : {}) }, { conversationId: ROOT })
+    setStepping(false)
+  }, setError)
+  const answered = () => props.card.answers.filter((a) => !a.abstain).length
+  const out = () => props.card.answers.length - answered()
+  const btn = 'h-7 px-2.5 text-[12px] max-md:h-11'
+  return (
+    <div class="flex flex-col gap-2 border-t border-border/60 px-3 py-2" data-circle-unstick>
+      <Show when={stepping()}>
+        <Textarea aria-label="Why you step out" class="min-h-16 font-mono text-[0.75rem]" placeholder="Why you step out (the others and the asking agent read it)" value={note()} onValueChange={setNote} />
+      </Show>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="flex-1 font-mono text-[0.6875rem] text-muted-foreground">Stuck? {answered()} of {props.card.asked.length} answered{out() ? ` · ${out()} stepped out` : ''}</span>
+        <Show when={!props.card.mine}>
+          <Button size="sm" variant="outline" class={btn} onClick={() => (stepping() ? stepOut() : setStepping(true))} data-agent-confirm="Counts you out of this card; the rule counts the others">
+            <LogOut class="size-3" /> {stepping() ? 'Step out now' : 'Step out'}
+          </Button>
+        </Show>
+        <Show when={props.card.mine}>
+          <Button size="sm" variant="outline" class={btn} onClick={() => release('send')} data-agent-confirm="Closes this card for everyone with the answers so far">
+            <Send class="size-3" /> Send now ({answered()} of {props.card.asked.length})
+          </Button>
+        </Show>
+        <Button size="sm" variant="ghost" class={btn} onClick={() => release('withdraw')} data-agent-confirm="Withdraws this card for everyone: no decision">
+          <Undo2 class="size-3" /> Withdraw
+        </Button>
+      </div>
+      <Show when={error()}><p class="flex items-center gap-1.5 font-mono text-[0.6875rem] text-error"><CircleAlert class="size-3" /> {error()}</p></Show>
+    </div>
   )
 }
 
@@ -247,12 +328,15 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
     <div class="flex min-w-0 flex-col gap-3" data-circle-pane={props.card.card}>
       <p class="flex items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
         <Avatar name={props.card.from} avatar={props.view?.members.find((m) => m.name === props.card.from)?.avatar} size="md" />
-        <span>{cap(props.card.from)} asks the circle · {props.card.body.project} · {props.card.body.branch} · continues when {RULES[props.card.body.rule].toLowerCase()}</span>
+        <span>{props.card.body.auto ? `@${props.card.body.auto.agent}` : cap(props.card.from)} asks the circle · {props.card.body.project} · {props.card.body.branch} · continues when {RULES[props.card.body.rule].toLowerCase()}<Show when={props.card.body.due}>{(due) => <> · <Due at={due()} /></>}</Show></span>
       </p>
-      <div class="overflow-hidden rounded-lg border border-brand/30 bg-brand/5" data-circle-brief>
-        <p class="px-3 pt-2.5 font-mono text-[0.6875rem] text-brand">Brief from {cap(props.card.from)}’s branch</p>
-        <div class="px-3 pb-3 text-[0.8125rem] leading-relaxed"><Markdown text={props.card.body.brief} /></div>
-      </div>
+      <Show when={props.card.body.auto}>{(auto) => <div class="overflow-hidden rounded-lg border border-amber-500/30"><AgentStrip agent={auto().agent} project={props.card.body.project} from={props.card.from} own={props.card.from === props.view?.me} /></div>}</Show>
+      <Show when={!props.card.body.auto}>
+        <div class="overflow-hidden rounded-lg border border-brand/30 bg-brand/5" data-circle-brief>
+          <p class="px-3 pt-2.5 font-mono text-[0.6875rem] text-brand">Brief from {cap(props.card.from)}’s branch</p>
+          <div class="px-3 pb-3 text-[0.8125rem] leading-relaxed"><Markdown text={props.card.body.brief} /></div>
+        </div>
+      </Show>
       <div class="overflow-hidden rounded-lg border border-border/70 bg-card/60">
         <Body text={props.card.body.text} />
         <Images card={props.card} />
@@ -264,7 +348,7 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
         }>
           {(mine) => (
             <Line icon={<Users class="size-3 text-emerald-600 dark:text-emerald-400" />} class="text-foreground">
-              You answered {shortPicks(props.card.body.questions, mine().answers)} · picks are marked on the options
+              {mine().abstain ? 'You stepped out' : <>You answered {shortPicks(props.card.body.questions, mine().answers)} · picks are marked on the options</>}
               <Show when={props.card.body.note}> · {cap(props.card.from)}: “{props.card.body.note}”</Show>
               <For each={props.card.answers.filter((a) => a.by !== mine().by && a.note)}>{(a) => <> · {cap(a.by)}: “{a.note}”</>}</For>
               <Show when={others().filter((n) => !props.card.answers.some((a) => a.by === n)).length}>
@@ -276,6 +360,7 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
         <Show when={!props.card.mine}>
           <MessageQuestions message={message()} answerWith={answer} sendLabel={`Send to the circle`} />
         </Show>
+        <Unstick card={props.card} me={props.view?.me} />
       </div>
     </div>
   )
@@ -283,7 +368,7 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
 
 function useInboxItems() {
   const view = useView()
-  const open = createMemo(() => (view.data()?.incoming ?? []).filter((c) => !c.mine).map((c) => c.card))
+  const open = createMemo(() => (view.data()?.incoming ?? []).map((c) => c.card))
   const items = mapArray(open, (key) => {
     const card = createMemo(() => view.data()?.incoming.find((c) => c.card === key))
     const pane = <Show when={card()}>{(c) => <Pane card={c()} view={view.data()} />}</Show>
@@ -294,8 +379,8 @@ function useInboxItems() {
         key: `circle:${c.card}`,
         at: Date.parse(c.at),
         conversation: undefined as ConversationId | undefined,
-        tag: 'circle',
-        title: `${cap(c.from)} asks the circle: ${c.body.questions[0]?.text ?? c.body.text.split('\n')[0] ?? ''}`,
+        tag: c.body.auto ? 'circle · agent' : 'circle',
+        title: `${c.mine ? (c.mine.abstain ? 'Stepped out · ' : 'Answered · ') : ''}${c.body.auto ? `@${c.body.auto.agent}` : cap(c.from)} asks the circle: ${c.body.questions[0]?.text ?? c.body.text.split('\n')[0] ?? ''}`,
         person: { name: c.from, ...(view.data()?.members.find((m) => m.name === c.from)?.avatar ? { avatar: view.data()!.members.find((m) => m.name === c.from)!.avatar } : {}) },
         gist: `${c.body.project} · ${c.body.brief.replace(/[#*_`>-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140)}`,
         pane,
@@ -426,6 +511,9 @@ function CircleSettings() {
           </For>
         </div>
       </Show>
+      <Show when={v()?.stage === 'member' && v()?.enabled}>
+        <HubSettings view={v()!} save={(hub) => act(() => api.action(HubAction, hub, { conversationId: ROOT }))} />
+      </Show>
       <Show when={v()?.requests.length}>
         <div class="flex flex-col gap-1" data-circle-requests>
           <p class="font-medium">Waiting for your approval</p>
@@ -460,6 +548,45 @@ function CircleSettings() {
       </Show>
       <For each={v()?.setup ?? []}>{(line) => <p class="flex items-center gap-1.5 text-amber-600"><CircleAlert class="size-3.5" /> {line}</p>}</For>
       <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
+    </div>
+  )
+}
+
+/** This project as a company hub: which standing agents may send cards with no press, how many a day, and when they close. */
+function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown> }) {
+  const hub = () => props.view.hub
+  const [perDay, setPerDay] = createSignal(String(hub()?.perDay ?? 5))
+  const [dueHours, setDueHours] = createSignal(String(hub()?.dueHours ?? 72))
+  const toggle = (name: string, on: boolean) => {
+    const agents = new Set(hub()?.agents ?? [])
+    if (on) agents.add(name)
+    else agents.delete(name)
+    return props.save({ agents: [...agents], perDay: Number(perDay()), dueHours: Number(dueHours()) })
+  }
+  const limits = () => props.save({ agents: hub()?.agents ?? [], perDay: Number(perDay()), dueHours: Number(dueHours()) })
+  return (
+    <div class="flex flex-col gap-2" data-circle-hub>
+      <p class="font-medium">Agents may ask the circle</p>
+      <p class="text-muted-foreground">A card from a checked agent in {props.view.project} goes to every member with no press, you included. Each card says which agent sent it. Agents never answer, send or withdraw.</p>
+      <Show when={props.view.standing.length} fallback={<p class="font-mono text-[0.6875rem] text-muted-foreground">This project has no standing agents yet.</p>}>
+        <For each={props.view.standing}>
+          {(name) => (
+            <label class="flex items-center gap-2.5 py-0.5">
+              <Checkbox aria-label={`@${name} may ask the circle`} checked={hub()?.agents.includes(name) ?? false} onCheckedChange={(on) => void toggle(name, on === true)} data-agent-confirm={`Lets @${name} send cards to the circle with no press`} />
+              <span class="font-mono text-[0.75rem]">@{name}</span>
+            </label>
+          )}
+        </For>
+      </Show>
+      <Show when={hub()?.agents.length}>
+        <div class="flex flex-wrap items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
+          <span>At most</span>
+          <Input aria-label="Agent cards a day" class="h-8 w-14 font-mono text-[0.75rem]" value={perDay()} onValueChange={setPerDay} onBlur={limits} />
+          <span>cards a day · each closes after</span>
+          <Input aria-label="Hours until an agent card closes" class="h-8 w-14 font-mono text-[0.75rem]" value={dueHours()} onValueChange={setDueHours} onBlur={limits} />
+          <span>hours with the answers so far</span>
+        </div>
+      </Show>
     </div>
   )
 }
