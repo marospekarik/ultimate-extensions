@@ -549,6 +549,22 @@ function waitingHint(project: RailProject, now: number) {
   return `${project.waiting} waiting · newest ${age}`
 }
 
+/** The hub's top-left purple dot (its tile, or Home when it is the home project) while its catch-up brief is unread; no count, so the tile stays quiet. */
+function BriefDot(props: { project: RailProject }) {
+  return (
+    <Show when={props.project.brief}>
+      {(brief) => (
+        <span
+          aria-label={`Catch-up brief: ${brief().count} new since ${clock(brief().since)}`}
+          class="absolute -top-0.5 -left-0.5 size-2 rounded-full bg-[oklch(0.62_0.2_300)] ring-2 ring-sidebar"
+          role="img"
+          title={`Catch-up brief: ${brief().count} new since ${clock(brief().since)}`}
+        />
+      )}
+    </Show>
+  )
+}
+
 function Badge(props: { count?: number; class?: string | false; stale?: boolean; hint?: string }) {
   return (
     <Show when={props.count}>
@@ -631,6 +647,7 @@ function Row(props: {
               project={project()}
             />
             <Face class={cn(!compact() && 'text-[14px]')} project={project()} />
+            <BriefDot project={project()} />
             <Badge
               count={project().waiting}
               hint={waitingHint(project(), props.now)}
@@ -1010,6 +1027,7 @@ function Rail() {
                     <Show when={home()}>
                       {(project) => (
                         <>
+                          <BriefDot project={project()} />
                           <Badge
                             count={project().waiting}
                             hint={waitingHint(project(), now())}
