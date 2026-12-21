@@ -305,7 +305,8 @@ const failure = (error: unknown) =>
     "",
   );
 
-function useUploads(onDone: (path: string) => void) {
+function createUploads() {
+  let onDone: (path: string, alone: boolean) => void = () => undefined;
   const [items, setItems] = createSignal<Upload[]>([]);
   let live: Upload[] = [];
   let running = false;
@@ -349,7 +350,7 @@ function useUploads(onDone: (path: string) => void) {
         path: done.path,
         message: `committed ${done.commit}`,
       });
-      onDone(done.path);
+      onDone(done.path, live.length === 1);
     } catch (error) {
       if (id)
         await api
@@ -373,6 +374,9 @@ function useUploads(onDone: (path: string) => void) {
   };
   return {
     items,
+    listen(next: typeof onDone) {
+      onDone = next;
+    },
     add(files: File[], dir: string) {
       set([
         ...live,
@@ -396,7 +400,9 @@ function useUploads(onDone: (path: string) => void) {
   };
 }
 
-type Uploads = ReturnType<typeof useUploads>;
+type Uploads = ReturnType<typeof createUploads>;
+
+const uploads = createUploads();
 
 function UploadRow(props: { item: Upload; uploads: Uploads }) {
   return (
@@ -417,7 +423,7 @@ function UploadRow(props: { item: Upload; uploads: Uploads }) {
         >
           <Button
             aria-label={`Dismiss upload ${props.item.file.name}`}
-            class="text-muted-foreground hover:text-foreground -m-1 shrink-0 p-1 pointer-coarse:p-2"
+            class="text-muted-foreground hover:text-foreground -m-1 flex shrink-0 items-center justify-center p-1 pointer-coarse:size-11"
             onClick={() => props.uploads.dismiss(props.item.key)}
             size={null}
             variant={null}
@@ -797,7 +803,11 @@ function headingAbove(node: Node | null, root: HTMLElement) {
   return above.at(-1)?.textContent?.trim() || undefined;
 }
 
-type Draft = { quote?: string; heading?: string };
+type Draft = { quote?: string; heading?: string; text?: string };
+
+const PLACES_KEY = "docs.places";
+const [opened, setOpened] = createSignal<{ path: string | null; draft: Draft } | null>(null);
+const [editing, setEditing] = createSignal<Editing | null>(null);
 
 function Body(props: {
   doc: Extract<Doc, { status: "ok" }>;
@@ -1135,10 +1145,11 @@ function Where(props: { comment: Draft }) {
 
 function Composer(props: {
   draft: Draft;
+  onText: (text: string) => void;
   onAdd: (text: string) => void;
   onCancel: () => void;
 }) {
-  const [text, setText] = createSignal("");
+  const text = () => props.draft.text ?? "";
   let area: HTMLTextAreaElement | undefined;
   let form: HTMLFormElement | undefined;
   onSettled(() => area?.focus());
@@ -1159,7 +1170,7 @@ function Composer(props: {
         onKeyDown={(event) => {
           if (event.key === "Escape") props.onCancel();
         }}
-        onValueChange={setText}
+        onValueChange={props.onText}
         placeholder="A question, a challenge, a change you want…"
         ref={area}
         submitShortcut="mod+enter"
@@ -1178,6 +1189,7 @@ function Composer(props: {
           class={coarse}
           disabled={!text().trim()}
           onClick={() => props.onAdd(text().trim())}
+          onPointerDown={(event: PointerEvent) => event.preventDefault()}
           size="xs"
           type="submit"
         >
@@ -1444,10 +1456,14 @@ function Comments(props: {
             {(draft) => (
               <Composer
                 draft={draft()}
+                onText={(text) => props.setDraft({ ...draft(), text })}
                 onAdd={(text) => {
                   props.setPending({
                     ...props.pending,
-                    comments: [...props.pending.comments, { ...draft(), text }],
+                    comments: [
+                      ...props.pending.comments,
+                      { quote: draft().quote, heading: draft().heading, text },
+                    ],
                   });
                   props.setDraft(null);
                   setResult({});
@@ -1904,8 +1920,10 @@ function Docs() {
   const list = useAction(ListAction);
   const reports = useAction(ReportsAction);
   const [selected, setSelected] = useSelected();
-  const uploads = useUploads((added) => {
-    void list.refetch().then(() => setSelected(added));
+  uploads.listen((added, alone) => {
+    void list.refetch().then(() => {
+      if (alone && !editing()) setSelected(added);
+    });
   });
   const paths = createMemo(() => list.data() ?? []);
   const known = createMemo(() => new Set(paths()));
@@ -1964,13 +1982,22 @@ function Docs() {
         : rest;
     });
   };
-  const [opened, setOpened] = createSignal<{
-    path: string | null;
-    draft: Draft;
-  } | null>(null);
   const draft = () => (opened()?.path === path() ? opened()!.draft : null);
   const setDraft = (next: Draft | null) =>
     setOpened(next ? { path: path(), draft: next } : null);
+  const startDraft = (next: Draft) => {
+    const open = draft();
+    const text = open?.text?.trim();
+    if (open && text)
+      setPending({
+        ...pending(),
+        comments: [
+          ...pending().comments,
+          { quote: open.quote, heading: open.heading, text },
+        ],
+      });
+    setDraft(next);
+  };
   const now = useNow(60_000);
   const [keeping, setKeeping] = createSignal<Status>({});
   const keep = async (from: string, source: string | undefined) => {
@@ -1993,7 +2020,6 @@ function Docs() {
       });
     }
   };
-  const [editing, setEditing] = createSignal<Editing | null>(null);
   const [saving, setSaving] = createSignal<Status>({});
   const edit = () => (editing()?.path === path() ? editing() : null);
   const startEditing = (text?: string) => {
@@ -2042,12 +2068,12 @@ function Docs() {
     idle = longest = undefined;
   };
   const writeNow = (text: string) => {
+    const path = edit()?.path;
     const run = queue.then(async () => {
-      const current = ok();
-      const target = edit();
-      if (!target || !current) return;
+      const target = editing();
+      if (!target || target.path !== path) return;
       const { hash } = await api.action(WriteAction, {
-        path: current.path,
+        path,
         text,
         base: target.base,
         session: target.session,
@@ -2077,6 +2103,7 @@ function Docs() {
       });
     }
   };
+  onCleanup(() => void autosave());
   const [lastDraft, setLastDraft] = createSignal<string | undefined>();
   createEffect(
     () => edit()?.draft,
@@ -2141,10 +2168,11 @@ function Docs() {
   };
   let main: HTMLElement | undefined;
   let content: HTMLDivElement | undefined;
-  const [places, setPlaces] = useExtensionUiState<Record<string, number>>(
-    "scroll",
-    {},
-  );
+  const places = () =>
+    JSON.parse(localStorage.getItem(PLACES_KEY) ?? "{}") as Record<
+      string,
+      number
+    >;
   let shown: string | null = null;
   let top: number | undefined;
   let restoring: number | undefined;
@@ -2155,14 +2183,17 @@ function Docs() {
     const current = shown;
     const at = top;
     top = undefined;
-    if (!current || at === undefined || places()[current] === at) return;
-    setPlaces((previous) => {
-      const rest = { ...previous };
-      delete rest[current];
-      return Object.fromEntries(
-        Object.entries({ ...rest, [current]: at }).slice(-50),
-      );
-    });
+    if (!current || at === undefined) return;
+    const rest = places();
+    delete rest[current];
+    localStorage.setItem(
+      PLACES_KEY,
+      JSON.stringify(
+        Object.fromEntries(
+          Object.entries({ ...rest, [current]: at }).slice(-50),
+        ),
+      ),
+    );
   };
   const restore = () => {
     if (restoring !== undefined) main?.scrollTo({ top: restoring });
@@ -2204,6 +2235,8 @@ function Docs() {
   const [ready, setReady] = createSignal<File>();
   createEffect(path, () => {
     setReady(undefined);
+    if (!editing()) setSaving({});
+    setKeeping({});
   });
   const deliver = (file: File, share: boolean) => {
     setReady(undefined);
@@ -2239,7 +2272,7 @@ function Docs() {
       (made) => {
         if (!share || !sharable(made)) return deliver(made, false);
         setSaving({});
-        setReady(made);
+        if (path() === current.path) setReady(made);
       },
       (error: unknown) => setSaving({ error: exportError(error) }),
     );
@@ -2319,6 +2352,7 @@ function Docs() {
         class={inDrawer ? "flex-1" : "h-full"}
         folder={reports.data()?.folder}
         onSelect={(next) => {
+          nav.anchor = { hash: "" };
           setSelected(next);
           setFilesOpen(false);
         }}
@@ -2408,6 +2442,7 @@ function Docs() {
         <RewriteSettingsDialog />
         <JumpDialog
           onSelect={(next) => {
+            nav.anchor = { hash: "" };
             setSelected(next);
             setFilesOpen(false);
           }}
@@ -2464,7 +2499,10 @@ function Docs() {
               )}
             </Show>
             <Show when={statusError()}>
-              <span class="text-error truncate" title={statusError()}>
+              <span
+                class="text-error truncate max-md:hidden"
+                title={statusError()}
+              >
                 {statusError()}
               </span>
             </Show>
@@ -2606,7 +2644,7 @@ function Docs() {
                 aria-label="Comment on doc"
                 class={iconCoarse}
                 disabled={!ok()}
-                onClick={() => setDraft({})}
+                onClick={() => startDraft({})}
                 size="icon-xs"
                 title="Comment on the whole doc"
                 variant="ghost"
@@ -2689,6 +2727,11 @@ function Docs() {
               </Button>
             </div>
           </div>
+          <Show when={statusError()}>
+            <p class="text-error border-border/60 border-b px-4 py-1.5 font-mono text-[12px] break-words md:hidden">
+              {statusError()}
+            </p>
+          </Show>
           <main
             class="min-h-0 flex-1 overflow-y-auto px-6 py-5 max-md:px-4 max-md:py-4 [&_img]:h-auto [&_img]:max-w-full"
             ref={main}
@@ -2774,7 +2817,7 @@ function Docs() {
               </Show>
               <Show when={!edit() && ok()}>
                 {(current) => (
-                  <Body doc={current()} known={known()} onComment={setDraft} />
+                  <Body doc={current()} known={known()} onComment={startDraft} />
                 )}
               </Show>
             </div>

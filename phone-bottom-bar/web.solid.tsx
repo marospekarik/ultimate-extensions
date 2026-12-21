@@ -18,6 +18,7 @@ const TOP = '1.75rem'
 const DISTANCE = 56
 const UP = 40
 const TYPING = 'textarea:focus, input:focus, [contenteditable]:focus'
+const RETURN = '400ms'
 
 const css = `
 @media (max-width: 1023.98px) {
@@ -32,8 +33,10 @@ const css = `
   }
 }
 @media (max-width: 1023.98px) and (pointer: coarse) {
-  .safe-area:has(${TYPING}) { padding-bottom: 0 }
-  body:has(${TYPING}) [data-ui='phone-bottom-bar'] { display: none }
+  .safe-area { transition: padding-bottom 0s ${RETURN} }
+  [data-ui='phone-bottom-bar'] { transition: visibility 0s ${RETURN} }
+  .safe-area:has(${TYPING}) { padding-bottom: 0; transition: none }
+  body:has(${TYPING}) [data-ui='phone-bottom-bar'] { visibility: hidden; transition: none }
 }`
 
 function Bar() {
