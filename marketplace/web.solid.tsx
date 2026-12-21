@@ -11,11 +11,14 @@ import {
   api,
   cn,
   Conversation,
+  definePoint,
   defineWebExtension,
   Dock,
   errorMessage,
   formatAgo,
   Header,
+  provide,
+  showSurface,
   StatusLine,
   useAction,
   useExtensionUiState,
@@ -672,7 +675,7 @@ function Detail(props: {
 function Marketplace() {
   const list = useAction(ViewAction, null, { every: 5 * 60_000, focus: true })
   const [tab, setTab] = useExtensionUiState<Tab>('tab', 'all')
-  const [selected, setSelected] = createSignal<string | null>(null)
+  const [selected, setSelected] = useExtensionUiState<string | null>('selected', null)
   const [query, setQuery] = createSignal('')
   const [category, setCategory] = createSignal('')
   const [done, setDone] = createSignal<string | null>(null)
@@ -914,6 +917,56 @@ function Marketplace() {
   )
 }
 
+/** The manager's `RequirementActions` point (`extensions/manager/points.web.ts`), declared by its id. */
+type Requirement = { name: string; minimum: string; version?: string }
+const RequirementActions = definePoint<Requirement, JSX.Element>('manager.requirement-actions')
+
+/** Install or Update on the Inbox item of a project requirement: it opens the extension's Market page. */
+function RequirementButton(props: Requirement) {
+  const list = useAction(ViewAction, null)
+  const [, setSelected] = useExtensionUiState<string | null>('selected', null)
+  const row = () => {
+    const data = list.data()
+    return data?.status === 'ok' ? data.rows.find((each) => each.entry.id === props.name) : undefined
+  }
+  const atLeast = (version: string) => {
+    const [have, want] = [version, props.minimum].map((text) => text.split('.').map(Number))
+    const step = have!.findIndex((part, index) => part !== want![index])
+    return step === -1 || have![step]! > want![step]!
+  }
+  const fits = () => {
+    const offer = row()?.offer
+    return offer && atLeast(offer.version) ? offer : undefined
+  }
+  const open = () => {
+    setSelected(props.name)
+    showSurface(SURFACE)
+  }
+  return (
+    <Switch>
+      <Match when={list.loading() && !list.data()}>
+        <Quiet>Checking the Market…</Quiet>
+      </Match>
+      <Match when={fits()}>
+        {(offer) => (
+          <Button class="h-7 px-2.5 text-[12px]" onClick={open} size="sm">
+            {props.version ? 'Update' : 'Install'} {props.name} {offer().version}
+          </Button>
+        )}
+      </Match>
+      <Match when={row()}>
+        <p class="text-[12px] text-muted-foreground">
+          The Market has no {props.name} {props.minimum} or newer that fits this Ultimate
+          {row()!.offer ? `; its newest is ${row()!.offer!.version}` : ''}.
+        </p>
+      </Match>
+      <Match when={list.data()}>
+        <p class="text-[12px] text-muted-foreground">The Market doesn't list {props.name}.</p>
+      </Match>
+    </Switch>
+  )
+}
+
 function UpdateCount() {
   const list = useAction(ViewAction, null, { every: 10 * 60_000 })
   const count = () => {
@@ -939,5 +992,6 @@ export default defineWebExtension({
       badge: UpdateCount,
     },
   ],
+  provides: [provide(RequirementActions, RequirementButton)],
   commands: [{ id: 'marketplace.open', title: 'Open the extension marketplace', run: (context) => context.showSurface(SURFACE) }],
 })
