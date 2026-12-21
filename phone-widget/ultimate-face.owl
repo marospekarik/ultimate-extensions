@@ -178,11 +178,11 @@ face "ultimate" {
                 if mode == "note" {
                   sent = "sending…"
                   tone = muted
-                  last = post(api + "jot", {args: {text: outText}}, {Origin: host + ":4748", "User-Agent": "Omalauncher (Android; Mobi) phone widget"})
+                  last = post(api + "jot", {args: {text: outText}}, {Origin: host + ":4748", "User-Agent": "Omalauncher (Android; Mobi) phone widget", "x-ultimate-source": "person"})
                 } else if askProject != null && askProject.ultimate != null {
                   sent = "sending…"
                   tone = muted
-                  last = post("${host}:${askProject.port ?? 4748}/api/conversations/${askProject.ultimate}/submit", {text: trim(draft)}, {Origin: "${host}:${askProject.port ?? 4748}", "User-Agent": "Omalauncher (Android; Mobi) phone widget"})
+                  last = post("${host}:${askProject.port ?? 4748}/api/conversations/${askProject.ultimate}/submit", {text: trim(draft)}, {Origin: "${host}:${askProject.port ?? 4748}", "User-Agent": "Omalauncher (Android; Mobi) phone widget", "x-ultimate-source": "person"})
                 } else {
                   sent = "✗ no @ultimate to ask"
                   tone = red

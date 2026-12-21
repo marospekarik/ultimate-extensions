@@ -73,7 +73,7 @@ widget "ultimate" {
         if value != "" && sent != "sending…" && me != null && me.ultimate != null {
           sent = "sending…"
           tone = muted
-          last = post("${host}:${me.port ?? 4748}/api/conversations/${me.ultimate}/submit", {text: value}, {Origin: "${host}:${me.port ?? 4748}", "User-Agent": "Omalauncher (Android; Mobi) phone widget"})
+          last = post("${host}:${me.port ?? 4748}/api/conversations/${me.ultimate}/submit", {text: value}, {Origin: "${host}:${me.port ?? 4748}", "User-Agent": "Omalauncher (Android; Mobi) phone widget", "x-ultimate-source": "person"})
         } else if value != "" {
           sent = "✗ ${target} not ready"
           tone = red
