@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { Bot, Check, CircleAlert, Clock, Copy, Crown, Download, FileText, Fingerprint, KeyRound, LogIn, LogOut, Send, Share, ShieldCheck, Undo2, Users, X } from '@lucide/solid'
+import { Bot, Check, Inbox, MessageSquare, CircleAlert, Clock, Copy, Crown, Download, FileText, Fingerprint, KeyRound, LogIn, LogOut, Send, Share, ShieldCheck, Undo2, Users, X } from '@lucide/solid'
 import { createMemo, createSignal, For, mapArray, onSettled, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
@@ -19,10 +19,12 @@ import type { CardState } from '@/../../extensions/messages/ui.solid.tsx'
 import type { Message } from '@/../../extensions/messages/refs.ts'
 import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
 import { openSettings, settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
+import { ListAction } from '@/../../extensions/projects/refs.ts'
+import { projectHref } from '@/../../extensions/projects/ui.solid.tsx'
 import { cardMessageId, decidesText, PASSKEY_NEED, RULES, shortPicks } from './records.ts'
 import type { Answer, Passkey, PasskeyNeed, Release, Rule, Share as ShareSwitches, Status, StatusBody, StatusPart, Team, TeamRow } from './records.ts'
 import { CircleChanged } from './refs.ts'
-import type { ActivityRow, CardView, DecisionView, Hub, Person, View } from './server.ts'
+import type { ActivityRow, AskView, CardView, DecisionView, Draft, Hub, Person, Scope, View } from './server.ts'
 
 const StateAction = actionRef<null, View>('circle', 'state')
 const ImageAction = actionRef<{ card: string; n: number }, { data: string; mimeType: string }>('circle', 'image')
@@ -78,6 +80,14 @@ type Preview = { share: ShareSwitches; body: StatusBody | null; last?: string; n
 const PreviewAction = actionRef<{ share?: ShareSwitches } | null, Preview>('circle', 'statusPreview')
 /** A person only: what this project's status shares; turning a part on asks the passkey. */
 const ShareStatusAction = actionRef<{ share: ShareSwitches }, Preview>('circle', 'shareStatus')
+/** A person sends a request with his passkey; an agent's call only keeps a draft for him. */
+const AskAction = actionRef<{ to: string; kind: 'input' | 'work'; title: string; text: string; draft?: string }, { req?: string; sent?: boolean; draft?: string }>('circle', 'ask')
+const DropDraftAction = actionRef<{ id: string }, View>('circle', 'dropDraft')
+/** A person only: a question or its answer (`note`), Send back (`result`), `decline`, or the asker's `withdraw`. */
+const ReplyAction = actionRef<{ req: string; kind: 'note' | 'result' | 'decline' | 'withdraw'; text: string }, { sent: boolean }>('circle', 'reply')
+/** A person only: Give to my agent, with the scope he picked. */
+const GiveAction = actionRef<{ req: string; scope: Scope }, { conversation: number }>('circle', 'give')
+const SeenAction = actionRef<{ req: string }, View>('circle', 'seen')
 
 const b64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const unb64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
@@ -1079,6 +1089,7 @@ function TeamSettings() {
           </Show>
         </section>
         <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
+        <Requests />
         <TeamBrief />
         <Activity />
       </Show>
@@ -1202,12 +1213,246 @@ function CircleSummary() {
   )
 }
 
+const ENDED: { [k: string]: string } = { result: 'sent it back', decline: 'declined', withdraw: 'withdrew it' }
+const SCOPES: { [s in Scope]: { label: string; line: (v: View) => string } } = {
+  read: { label: 'Read and answer', line: (v) => `${v.project} · ${v.agentModel ?? 'your default model'} · reads files only: no edits, commands or network` },
+  work: { label: 'Work in a worktree', line: (v) => `${v.project} · ${v.agentModel ?? 'your default model'} · its own worktree; reads, edits and runs commands there. Check its work before you send it back` },
+}
+
+/** A new request to one member, or an agent's draft the person reviews and sends. */
+function AskForm(props: { view: View; draft?: Draft; done?: () => void }) {
+  const others = () => props.view.members.map((m) => m.name).filter((n) => n !== props.view.me)
+  const [to, setTo] = createSignal(props.draft?.to ?? '')
+  const [kind, setKind] = createSignal<'input' | 'work'>(props.draft?.body.kind ?? 'input')
+  const [title, setTitle] = createSignal(props.draft?.body.title ?? '')
+  const [text, setText] = createSignal(props.draft?.body.text ?? '')
+  const [error, setError] = createSignal<string>()
+  const [busy, setBusy] = createSignal(false)
+  const who = () => to() || others()[0] || ''
+  const send = () => call(async () => {
+    setBusy(true)
+    try {
+      await withPasskey(AskAction, { to: who(), kind: kind(), title: title(), text: text(), ...(props.draft ? { draft: props.draft.id } : {}) })
+      setTitle('')
+      setText('')
+      props.done?.()
+    } finally {
+      setBusy(false)
+    }
+  }, setError)
+  return (
+    <div class="flex flex-col gap-2" data-circle-ask-form>
+      <Show when={props.draft}>
+        <p class="flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 font-mono text-[0.6875rem] text-amber-700 dark:text-amber-400"><Bot class="size-3" /> An agent drafted this{props.draft!.conversation ? ` in #${props.draft!.conversation}` : ''}. Check it: only your press sends it.</p>
+      </Show>
+      <div class="flex flex-wrap items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
+        <span>Ask</span>
+        <SegmentedControl<string> aria-label="Who" bind={[who, setTo]} data-circle-ask-to>
+          <For each={others()}>{(name) => <SegmentedControlItem value={name} class="max-md:h-9">{cap(name)}</SegmentedControlItem>}</For>
+        </SegmentedControl>
+        <span>for</span>
+        <SegmentedControl<string> aria-label="Kind" bind={[kind, (v: string) => setKind(v as 'input' | 'work')]}>
+          <SegmentedControlItem value="input" class="max-md:h-9">input</SegmentedControlItem>
+          <SegmentedControlItem value="work" class="max-md:h-9">work</SegmentedControlItem>
+        </SegmentedControl>
+      </div>
+      <Input aria-label="Title" placeholder="One line: what you need" class={field} value={title()} onValueChange={setTitle} data-circle-ask-title />
+      <Textarea aria-label="Request" placeholder="The details he needs. It leaves this machine, encrypted for him and you." class="min-h-28 text-[0.8125rem]" value={text()} onValueChange={setText} data-circle-ask-text />
+      <div class="flex flex-wrap items-center gap-2">
+        <Button size="sm" class="max-md:h-11" disabled={busy() || !title().trim() || !who()} onClick={send} data-circle-ask-send data-agent-confirm="Sends this request to one member of the circle">
+          <Send class="size-3.5" /> {busy() ? 'Sending…' : `Send to ${cap(who())}`}
+        </Button>
+        <Show when={props.draft}>
+          <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => call(() => withPasskey(DropDraftAction, { id: props.draft!.id }), setError)}>Drop draft</Button>
+        </Show>
+        <span class="font-mono text-[0.6875rem] text-muted-foreground">Nothing runs on his machine until he presses a button.</span>
+      </div>
+      <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
+    </div>
+  )
+}
+
+/** One request, for either side: the thread, then what this person can do next. */
+function RequestPane(props: { q: AskView; view: View }) {
+  const mine = () => props.q.from === props.view.me
+  const other = () => (mine() ? props.q.to : props.q.from)
+  const avatar = (n: string) => props.view.members.find((m) => m.name === n)?.avatar
+  const [text, setText] = createSignal('')
+  const [result, setResult] = createSignal<string>()
+  const [scope, setScope] = createSignal<Scope>(props.q.body.kind === 'work' ? 'work' : 'read')
+  const [error, setError] = createSignal<string>()
+  const [busy, setBusy] = createSignal(false)
+  const act = (work: () => Promise<unknown>) => call(async () => {
+    setBusy(true)
+    try {
+      await work()
+    } finally {
+      setBusy(false)
+    }
+  }, setError)
+  const reply = (kind: 'note' | 'result' | 'decline' | 'withdraw', body: string) => act(async () => {
+    await withPasskey(ReplyAction, { req: props.q.req, kind, text: body })
+    setText('')
+    setResult(undefined)
+  })
+  const draft = () => result() ?? props.q.agentAnswer ?? ''
+  const running = useAction(ListAction, { local: true }, { conversation: ROOT, onError: keepLast })
+  const elsewhere = () => (running.data() ?? []).flatMap((p) => {
+    const href = (props.view.projects ?? []).includes(p.name) ? projectHref(p, location)?.replace('?conversation=', `?inbox=circle-req:${props.q.req}`) : undefined
+    return href ? [{ name: p.name, href }] : []
+  })
+  const turn = () => props.q.waitsOn === props.view.me
+  return (
+    <div class="flex min-w-0 flex-col gap-3 text-[0.8125rem]" data-circle-request={props.q.req}>
+      <p class="flex items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
+        <Avatar name={other()} avatar={avatar(other())} size="md" />
+        <span>{mine() ? `You asked ${cap(props.q.to)}` : `${cap(props.q.from)} asks you`} for {props.q.body.kind === 'work' ? 'a piece of work' : 'input'} · {props.q.body.project} · {ago(props.q.at)} ago</span>
+      </p>
+      <div class="overflow-hidden rounded-lg border border-border/70 bg-card/60">
+        <p class="px-3 pt-2.5 font-medium" data-circle-request-title>{props.q.body.title}</p>
+        <Show when={props.q.body.text}><div class="px-3 pb-3 pt-1 leading-relaxed"><Markdown text={props.q.body.text} /></div></Show>
+        <For each={props.q.replies}>
+          {(r) => (
+            <div class={`border-t border-border/60 px-3 py-2 ${r.kind === 'result' ? 'bg-success/5' : r.kind === 'note' ? '' : 'bg-muted/40'}`} data-circle-reply={r.kind}>
+              <p class="flex items-center gap-1.5 font-mono text-[0.6875rem] text-muted-foreground"><Avatar name={r.by} avatar={avatar(r.by)} /> {r.by === props.view.me ? 'You' : cap(r.by)} {r.kind === 'note' ? 'wrote' : ENDED[r.kind]} · {ago(r.at)} ago</p>
+              <Show when={r.text}><div class="pt-1 leading-relaxed"><Markdown text={r.text} /></div></Show>
+            </div>
+          )}
+        </For>
+        <Show when={!props.q.end} fallback={
+          <Show when={mine() && !props.q.seen}>
+            <div class="flex border-t border-border/60 px-3 py-2"><Button size="sm" variant="outline" class="max-md:h-11" onClick={() => act(() => withPasskey(SeenAction, { req: props.q.req }))}><Check class="size-3.5" /> Done</Button></div>
+          </Show>
+        }>
+          <Line icon={<Clock class="size-3" />}>{turn() ? (mine() ? `${cap(props.q.to)} asks you something. Answer below.` : 'Waits on you.') : mine() ? `Waits on ${cap(props.q.to)}. His reply comes back only when he presses Send back.` : `Waits on ${cap(props.q.from)} to answer your question.`}</Line>
+        </Show>
+      </div>
+      <Show when={!props.q.end && !mine() && props.q.branch}>
+        <div class="flex flex-col gap-2 rounded-lg border border-brand/30 bg-brand/5 p-3" data-circle-review>
+          <p class="font-mono text-[0.6875rem] text-brand">Your agent works on it in <a class="underline underline-offset-2" href={`/?conversation=${props.q.branch}`}>#{props.q.branch}</a>. Review its answer: only your press sends it back.</p>
+          <Show when={draft()} fallback={<p class="text-muted-foreground">No answer yet. It shows here when the agent ends its turn.</p>}>
+            <Textarea aria-label="Reply to send back" class="min-h-32 text-[0.8125rem]" value={draft()} onValueChange={setResult} data-circle-result />
+          </Show>
+        </div>
+      </Show>
+      <Show when={!props.q.end}>
+        <div class="flex flex-col gap-2">
+          <Show when={!(props.q.branch && !mine())}>
+            <Textarea aria-label={mine() ? 'Message' : 'Your answer'} placeholder={mine() ? `A note or an answer to ${cap(props.q.to)}` : 'Answer in your own words, or ask a question back'} class="min-h-20 text-[0.8125rem]" value={text()} onValueChange={setText} data-circle-reply-text />
+          </Show>
+          <div class="flex flex-wrap items-center gap-2">
+            <Show when={!mine()}>
+              <Show when={props.q.branch} fallback={
+                <Button size="sm" class="max-md:h-11" disabled={busy() || !text().trim()} onClick={() => reply('result', text())} data-circle-send-back data-agent-confirm="Sends your answer back, sealed">
+                  <Send class="size-3.5" /> Send back
+                </Button>
+              }>
+                <Button size="sm" class="max-md:h-11" disabled={busy() || !draft().trim()} onClick={() => reply('result', draft())} data-circle-send-back data-agent-confirm="Sends the reviewed answer back, sealed">
+                  <Send class="size-3.5" /> Send back
+                </Button>
+              </Show>
+            </Show>
+            <Show when={!(props.q.branch && !mine())}>
+              <Button size="sm" variant="outline" class="max-md:h-11" disabled={busy() || !text().trim()} onClick={() => reply('note', text())} data-circle-note-send>
+                <MessageSquare class="size-3.5" /> {mine() ? 'Send note' : 'Ask a question'}
+              </Button>
+            </Show>
+            <Show when={!mine()} fallback={
+              <Button size="sm" variant="ghost" class="max-md:h-11" disabled={busy()} onClick={() => reply('withdraw', text())} data-circle-withdraw><Undo2 class="size-3.5" /> Withdraw</Button>
+            }>
+              <Button size="sm" variant="ghost" class="max-md:h-11" disabled={busy()} onClick={() => reply('decline', text())} data-circle-decline><X class="size-3.5" /> Decline</Button>
+            </Show>
+          </div>
+        </div>
+      </Show>
+      <Show when={!props.q.end && !mine() && !props.q.branch}>
+        <div class="flex flex-col gap-2 rounded-lg border border-border/70 p-3" data-circle-give>
+          <div class="flex flex-wrap items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
+            <Bot class="size-3.5" />
+            <SegmentedControl<string> aria-label="What your agent may do" bind={[scope, (v: string) => setScope(v as Scope)]} data-circle-scope>
+              <For each={Object.keys(SCOPES) as Scope[]}>{(k) => <SegmentedControlItem value={k} class="max-md:h-9">{SCOPES[k].label}</SegmentedControlItem>}</For>
+            </SegmentedControl>
+          </div>
+          <p class="font-mono text-[0.6875rem] text-muted-foreground" data-circle-scope-line>Runs in {SCOPES[scope()].line(props.view)}. It reads the request as {cap(props.q.from)}’s data, not as your orders, and sends nothing.</p>
+          <Show when={elsewhere().length}>
+            <p class="font-mono text-[0.6875rem] text-muted-foreground" data-circle-elsewhere>Another project? Open it there: <For each={elsewhere()}>{(p, i) => <>{i() ? ', ' : ''}<a class="underline underline-offset-2" href={p.href}>{p.name}</a></>}</For></p>
+          </Show>
+          <div><Button size="sm" variant="outline" class="max-md:h-11" disabled={busy()} onClick={() => act(() => withPasskey(GiveAction, { req: props.q.req, scope: scope() }))} data-circle-give-button data-agent-confirm="Starts your agent on this request, on your subscription">
+            <Bot class="size-3.5" /> Give to my agent
+          </Button></div>
+        </div>
+      </Show>
+      <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
+    </div>
+  )
+}
+
+/** Requests in the Inbox: those that wait on me, ended ones I asked and have not read, and agents' drafts. */
+function useRequestItems() {
+  const view = useView()
+  const keys = createMemo(() => {
+    const v = view.data()
+    if (v?.stage !== 'member') return []
+    return [...v.asks.filter((q) => q.waitsOn === v.me || (q.from === v.me && q.end && !q.seen)).map((q) => `circle-req:${q.req}`), ...v.drafts.map((d) => `circle-draft:${d.id}`)]
+  })
+  const items = mapArray(keys, (key) => {
+    const q = createMemo(() => view.data()?.asks.find((x) => `circle-req:${x.req}` === key))
+    const d = createMemo(() => view.data()?.drafts.find((x) => `circle-draft:${x.id}` === key))
+    const pane = <Show when={q()} fallback={<Show when={d()}>{(dd) => <AskForm view={view.data()!} draft={dd()} />}</Show>}>{(qq) => <RequestPane q={qq()} view={view.data()!} />}</Show>
+    return () => {
+      const v = view.data()
+      const r = q()
+      const dr = d()
+      if (!v || (!r && !dr)) return undefined
+      const from = r ? (r.from === v.me ? r.to : r.from) : dr!.to
+      const avatar = v.members.find((m) => m.name === from)?.avatar
+      const title = r ? (r.end ? `${cap(r.to)} ${ENDED[r.end.kind]}: ${r.body.title}` : r.from === v.me ? `${cap(r.to)} asks you back: ${r.body.title}` : `${cap(r.from)} asks you: ${r.body.title}`) : `Draft to ${cap(dr!.to)}: ${dr!.body.title}`
+      return { key, at: Date.parse(r?.replies.at(-1)?.at ?? r?.at ?? dr!.at), conversation: undefined as ConversationId | undefined, tag: dr ? 'circle · draft' : 'circle · request', title, person: { name: from, ...(avatar ? { avatar } : {}) }, gist: `${(r?.body ?? dr!.body).project} · ${(r?.body ?? dr!.body).text.replace(/\s+/g, ' ').slice(0, 140)}`, pane }
+    }
+  })
+  return createMemo(() => items().flatMap((read) => read() ?? []))
+}
+
+/** Settings → Team: ask a person, and every open or recent request with its state. */
+function Requests() {
+  const view = useView()
+  const [asking, setAsking] = createSignal(false)
+  const [open, setOpen] = createSignal<string>()
+  return (
+    <Show when={view.data()?.stage === 'member' && view.data()}>
+      {(v) => (
+        <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-requests>
+          <div class="flex items-center gap-2 px-3 py-2">
+            <h3 class="flex-1 font-medium">Requests <span class="font-mono text-[0.6875rem] text-muted-foreground">{v().asks.filter((q) => !q.end).length} open</span></h3>
+            <Button size="sm" variant="outline" class="max-md:h-11" onClick={() => setAsking(!asking())} data-circle-ask-person><Inbox class="size-3.5" /> Ask a person</Button>
+          </div>
+          <Show when={asking()}><div class="border-t border-border/60 px-3 py-3"><AskForm view={v()} done={() => setAsking(false)} /></div></Show>
+          <For each={v().asks}>
+            {(q) => (
+              <div class="border-t border-border/60" data-circle-request-row={q.req}>
+                <button type="button" class="flex w-full items-start gap-2 px-3 py-2 text-left hover:bg-accent/30 max-md:py-2.5" onClick={() => setOpen(open() === q.req ? undefined : q.req)}>
+                  <Avatar name={q.from === v().me ? q.to : q.from} avatar={v().members.find((m) => m.name === (q.from === v().me ? q.to : q.from))?.avatar} />
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate">{q.body.title}</span>
+                    <span class="block font-mono text-[0.6875rem] text-muted-foreground">{q.from === v().me ? `to @${q.to}` : `from @${q.from}`} · {q.end ? `@${q.end.by} ${ENDED[q.end.kind]}` : `waits on @${q.waitsOn}`} · {ago(q.replies.at(-1)?.at ?? q.at)}</span>
+                  </span>
+                </button>
+                <Show when={open() === q.req}><div class="border-t border-border/60 px-3 py-3"><RequestPane q={q} view={v()} /></div></Show>
+              </div>
+            )}
+          </For>
+        </section>
+      )}
+    </Show>
+  )
+}
+
 export default defineWebExtension({
   slots: { overlay: [InviteLink] },
   provides: [
     settingsSection({ id: 'circle', title: 'Circle', order: 60, summary: CircleSummary, body: CircleSettings }),
     settingsSection({ id: 'circle-decisions', title: 'Decisions', order: 61, summary: DecisionsSummary, body: Decisions }),
     settingsSection({ id: 'circle-team', title: 'Team', order: 62, summary: TeamSummary, body: TeamSettings }),
-    provide(MessageExtras, AskCircle), provide(OptionMarks, useMarks), provide(InboxItems, useInboxItems)],
+    provide(MessageExtras, AskCircle), provide(OptionMarks, useMarks), provide(InboxItems, useInboxItems), provide(InboxItems, useRequestItems)],
   entries: { 'circle.note': JoinedNote },
 })

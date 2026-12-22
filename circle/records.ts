@@ -145,8 +145,39 @@ export function parseStatusBody(text: string): StatusBody | undefined {
   return partOk(v.waits) && partOk(v.landed) && partOk(v.decided) && (v.goal === undefined || line(v.goal, 140)) ? (v as unknown as StatusBody) : undefined
 }
 
+/**
+ * A request to one member, sealed for the asker and him: `input` asks for his view, `work` for a piece of work. Nothing
+ * runs on his machine until he presses Give to my agent, and nothing comes back until he presses Send back.
+ */
+export type RequestBody = { kind: 'input' | 'work'; title: string; text: string; project: string }
+/** One message on a request: a `note` either side writes (a question or its answer), or the end: `result` and `decline` by the receiver, `withdraw` by the asker. */
+export type ReplyKind = 'note' | 'result' | 'decline' | 'withdraw'
+export type ReplyBody = { kind: ReplyKind; text: string }
+export const REQUESTS_PER_DAY = 20
+export const REPLIES_MAX = 100
+const only = (v: { [k: string]: unknown }, keys: string[]) => Object.keys(v).every((k) => keys.includes(k))
+const json = (text: string) => {
+  try {
+    const v = JSON.parse(text) as unknown
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as { [k: string]: unknown }) : undefined
+  } catch {
+    return undefined
+  }
+}
+/** A sealed request body, or undefined when a field is unknown, missing or too long. */
+export function parseRequestBody(text: string): RequestBody | undefined {
+  const v = json(text)
+  if (!v || !only(v, ['kind', 'title', 'text', 'project']) || (v.kind !== 'input' && v.kind !== 'work')) return undefined
+  return line(v.title, 140) && (v.title as string).trim() && typeof v.text === 'string' && v.text.length <= BRIEF_MAX && line(v.project, 100) ? (v as RequestBody) : undefined
+}
+export function parseReplyBody(text: string): ReplyBody | undefined {
+  const v = json(text)
+  if (!v || !only(v, ['kind', 'text']) || !['note', 'result', 'decline', 'withdraw'].includes(v.kind as string)) return undefined
+  return typeof v.text === 'string' && v.text.length <= BRIEF_MAX && (v.kind !== 'note' || !!v.text.trim()) ? (v as ReplyBody) : undefined
+}
+
 /** One row of the team brief; `open` is a path on the project `project` names (absent: the project that answered). */
-export type TeamRow = { person: string; project: string; kind: 'card' | 'waits' | 'landed' | 'decided'; title?: string; n?: number; at: string; open: { project?: string; path: string } }
+export type TeamRow = { person: string; project: string; kind: 'card' | 'request' | 'waits' | 'landed' | 'decided'; title?: string; n?: number; at: string; open: { project?: string; path: string } }
 /**
  * The team brief of one circle, from the log and every member's verified status: what waits on me, on whom, what
  * landed and what was decided in the last `STATUS_DAYS` days. `sharing` lists each member's shared projects; `silent`
@@ -171,7 +202,7 @@ export type PasskeyNeed = { ticket: string; challenge: string; ids: { id: string
 export type Status = 'open' | 'done' | 'reversed'
 export type Imported = { path: string; title: string; text: string; approved: string[]; awaiting: string[]; at: string }
 /** Records a person makes only with his passkey once he has device keys: readers refuse them without a valid assertion. */
-export const PASSKEY_KINDS = new Set(['share', 'answer', 'release', 'members', 'propose', 'revoke', 'decision'])
+export const PASSKEY_KINDS = new Set(['share', 'answer', 'release', 'members', 'propose', 'revoke', 'decision', 'request', 'reply'])
 export const DEVICE = /^[0-9a-f]{8}$/
 export type Wire = Base &
   (
@@ -188,6 +219,8 @@ export type Wire = Base &
   | { kind: 'vault'; box: { iv: string; ct: string }; rk: string }
   | { kind: 'decision'; ref: string; n: number; seal: Seal }
   | { kind: 'status'; slot: string; seal?: Seal }
+  | { kind: 'request'; req: string; to: string; seal: Seal }
+  | { kind: 'reply'; req: string; n: number; seal: Seal }
   )
 
 export const CARD_ID = /^[a-z0-9][a-z0-9.-]{2,80}$/
@@ -260,6 +293,10 @@ export function idOf(w: Unsigned | Wire): string {
       return `decision-${w.ref}-${w.n}`
     case 'status':
       return `status-${w.by}-${w.slot}`
+    case 'request':
+      return `request-${w.req}`
+    case 'reply':
+      return `reply-${w.req}-${w.n}`
     case 'join':
       return `join-${w.by}-${w.sign.slice(0, 16).toLowerCase().replace(/[^a-z0-9]/g, '0')}`
   }
@@ -311,6 +348,9 @@ export function parseWire(text: string): Wire | undefined {
   if (v.kind === 'revoke') return str(v.device) && DEVICE.test(v.device) ? (v as unknown as Wire) : undefined
   if (v.kind === 'vault') return str(v.rk) && /^[A-Za-z0-9_-]{43}$/.test(v.rk) && !!v.box && str((v.box as Seal['parts'][number]).iv) && str((v.box as Seal['parts'][number]).ct) ? (v as unknown as Wire) : undefined
   if (v.kind === 'decision') return str(v.ref) && CARD_ID.test(v.ref) && Number.isInteger(v.n) && (v.n as number) >= 1 && sealOk(v.seal) ? (v as unknown as Wire) : undefined
+  if ((v.kind === 'request' || v.kind === 'reply') && !ISO.test(v.at)) return undefined
+  if (v.kind === 'request') return str(v.req) && CARD_ID.test(v.req) && str(v.to) && NAME.test(v.to) && sealOk(v.seal) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'reply') return str(v.req) && CARD_ID.test(v.req) && Number.isInteger(v.n) && (v.n as number) >= 1 && (v.n as number) <= REPLIES_MAX && sealOk(v.seal) ? (v as unknown as Wire) : undefined
   if (v.kind === 'status') return str(v.slot) && /^[0-9a-f]{16}$/.test(v.slot) && (v.seal === undefined || sealOk(v.seal)) ? (v as unknown as Wire) : undefined
   if (v.kind === 'members' || v.kind === 'propose') {
     const list = v.list as Members
@@ -336,7 +376,7 @@ export function parseWire(text: string): Wire | undefined {
  * reader still checks the signatures. `owners`, `members` and `hubs` come from the latest member list, `shareOf` names who
  * shared a card and whom it asked, `hubHeld` whether a project's hub record `n` is there (a take-over follows the latest one).
  */
-export function writeRefusal(w: Wire, at: { group: string; login: string; owners: string[]; members: string[]; hubs: string[]; shareOf: (card: string) => { by: string; to: string[]; decider?: string } | undefined; hubHeld: (slot: string, n: number) => boolean }): string | undefined {
+export function writeRefusal(w: Wire, at: { group: string; login: string; owners: string[]; members: string[]; hubs: string[]; shareOf: (card: string) => { by: string; to: string[]; decider?: string } | undefined; hubHeld: (slot: string, n: number) => boolean; requestOf?: (req: string) => { by: string; to: string } | undefined }): string | undefined {
   if (w.group !== at.group) return `the record is for group ${w.group}, not ${at.group}`
   if (w.id !== idOf(w)) return 'the record id does not match its contents'
   if (w.by !== at.login) return `a token of ${at.login} writes only records by ${at.login}`
@@ -349,6 +389,11 @@ export function writeRefusal(w: Wire, at: { group: string; login: string; owners
   if (!at.members.includes(at.login) && !at.hubs.includes(at.login)) return `@${at.login} is not on the member list yet; an owner approves him first`
   if (w.kind === 'hub' && w.n > 1 && !at.hubHeld(w.slot, w.n - 1)) return `hub record ${w.n - 1} for this project is not on the relay; take over from the latest one`
   if (w.kind === 'closed' && at.shareOf(w.card)?.by !== at.login) return 'only the member who shared a card closes it'
+  if (w.kind === 'request' && (w.to === at.login || !at.members.includes(w.to))) return 'a request goes to one other member'
+  if (w.kind === 'reply') {
+    const q = at.requestOf?.(w.req)
+    if (!q || (q.by !== at.login && q.to !== at.login)) return 'only the asker and the member asked write on a request'
+  }
   if (w.kind === 'release') {
     const share = at.shareOf(w.card)
     if (!share) return 'no such card'
