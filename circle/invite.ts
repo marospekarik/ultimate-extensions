@@ -1,6 +1,8 @@
 /** Invite codes: what a co-founder opens to join, and the hub code a hub machine gives an owner. Node only (Buffer). */
 import { GROUP, HUB_PREFIX, NAME, relayOk } from './records.ts'
 
+export type Role = 'member' | 'observer'
+
 /**
  * Where the relay is, which group, its creator and his key's fingerprint. `login` and `secret` make a single-use invite
  * for one GitHub login; the relay keeps only the secret's hash. v0.3 codes have neither.
@@ -14,9 +16,10 @@ const unb64 = (code: string): { [k: string]: unknown } | undefined => {
     return undefined
   }
 }
-export const inviteCode = (v: Invite): string => b64({ relay: v.relay, group: v.group, clientId: v.clientId, creator: v.creator, creatorFingerprint: v.creatorFingerprint, login: v.login, secret: v.secret })
+/** `role` and `expires` only tell the joiner what he joins: the owner approves from his own record, not from the code. */
+export const inviteCode = (v: Invite & { role?: Role; expires?: string }): string => b64({ relay: v.relay, group: v.group, clientId: v.clientId, creator: v.creator, creatorFingerprint: v.creatorFingerprint, login: v.login, secret: v.secret, role: v.role, expires: v.expires })
 /** The link an owner sends: the relay's join page, with the code in the fragment so no server logs it. */
-export const inviteLink = (v: Invite) => `${v.relay}/join#${inviteCode(v)}`
+export const inviteLink = (v: Invite & { role?: Role; expires?: string }) => `${v.relay}/join#${inviteCode(v)}`
 /** A code or a whole invite link. */
 export function parseInvite(code: string): Invite {
   const v = unb64(code)
