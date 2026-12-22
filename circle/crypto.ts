@@ -6,7 +6,8 @@
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, verify } from 'node:crypto'
 import type { KeyObject } from 'node:crypto'
 import type { Member, Members, Seal, Unsigned, Wire } from './records.ts'
-import { canonical, idOf, signedBytes } from './records.ts'
+import { canonical, idOf, listRefusal, signedBytes } from './records.ts'
+import { WORDS } from './words.ts'
 
 export type Keys = { sign: string; box: string; signPrivate: string; boxPrivate: string }
 
@@ -88,28 +89,15 @@ export function open(s: Seal, me: string, keys: Keys, aad: string): Buffer[] {
 
 export const aadOf = (group: string, id: string) => `circle/${group}/${id}`
 
-/**
- * The member list that counts: version 1 signed by the creator with the key whose fingerprint the user pinned, then
- * each later version signed by the creator's key on the list before it. Only the creator's key is pinned this way: the
- * creator vouches for the others (a new member, a new key). Anything else is refused with its reason.
- */
+/** The member list that counts: each version passes `listRefusal`, and version 1 carries the key the user pinned. */
 export function memberChain(records: Extract<Wire, { kind: 'members' }>[], creator: string, creatorPin: string) {
   const refused: { id: string; why: string }[] = []
   let current: Members | undefined
   for (const r of records.toSorted((a, b) => a.list.version - b.list.version)) {
-    const signer = (current ?? r.list).members.find((m) => m.name === creator)
+    const first = r.list.members.find((m) => m.name === creator)
     const why =
-      r.by !== creator || r.list.creator !== creator
-        ? `only ${creator}, who made the group, changes its members`
-        : r.list.version !== (current?.version ?? 0) + 1
-          ? `version ${r.list.version} does not follow ${current?.version ?? 0}`
-          : !signer || !signatureOk(r, signer.sign)
-            ? `not signed by ${creator}'s key`
-            : !current && creatorPin.replace(/\s/g, '') !== fingerprint(signer).replace(/\s/g, '')
-              ? `${creator}'s key does not match the fingerprint you pinned`
-              : !r.list.members.some((m) => m.name === creator)
-                ? 'the creator is not on it'
-                : undefined
+      listRefusal(current, r, creator, signatureOk) ??
+      (!current && first && creatorPin.replace(/\s/g, '') !== fingerprint(first).replace(/\s/g, '') ? `${creator}'s key does not match the fingerprint you pinned` : undefined)
     if (why) refused.push({ id: r.id, why })
     else current = r.list
   }
@@ -117,3 +105,12 @@ export function memberChain(records: Extract<Wire, { kind: 'members' }>[], creat
 }
 
 export const sameList = (a: Members, b: Members) => canonical(a) === canonical(b)
+
+/** Four words both sides read aloud to check a key: 40 bits of its fingerprint. */
+export function words(m: Pick<Member, 'sign' | 'box'> | string): string {
+  const n = BigInt(`0x${(typeof m === 'string' ? m : fingerprint(m)).replace(/\s/g, '').slice(0, 10)}`)
+  return [3n, 2n, 1n, 0n].map((i) => WORDS[Number((n >> (i * 10n)) & 1023n)]).join(' ')
+}
+
+/** The running log hash after the record at `seq` with `body`: each member computes it from what the relay sent him. */
+export const chain = (prev: string, seq: number, body: string) => createHash('sha256').update(`${prev}\n${seq}\n${body}`).digest('hex')

@@ -1,6 +1,6 @@
 /** @jsxImportSource @solidjs/web */
-import { Bot, Check, CircleAlert, Clock, Copy, LogIn, LogOut, Send, Share, Undo2, Users, X } from '@lucide/solid'
-import { createMemo, createSignal, For, mapArray, Show } from 'solid-js'
+import { Bot, Check, CircleAlert, Clock, Copy, Crown, KeyRound, LogIn, LogOut, Send, Share, Undo2, Users, X } from '@lucide/solid'
+import { createMemo, createSignal, For, mapArray, onSettled, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
 import { Button } from '@/components/ui/button.solid.tsx'
@@ -16,8 +16,8 @@ import { MessageExtras, MessageQuestions, Body, answered, cardKey, cardOf, CARDS
 import type { CardState } from '@/../../extensions/messages/ui.solid.tsx'
 import type { Message } from '@/../../extensions/messages/refs.ts'
 import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
-import { settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
-import { cardMessageId, RULES, shortPicks } from './records.ts'
+import { openSettings, settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
+import { cardMessageId, decidesText, RULES, shortPicks } from './records.ts'
 import type { Answer, Release, Rule } from './records.ts'
 import { CircleChanged } from './refs.ts'
 import type { CardView, Hub, Person, View } from './server.ts'
@@ -27,13 +27,21 @@ const ImageAction = actionRef<{ card: string; n: number }, { data: string; mimeT
 /** A person only: a draft brief from the asking branch. */
 const BriefAction = actionRef<{ messageId: number }, { brief: string }>('circle', 'brief')
 /** A person only: seals open card `messageId` for every member and sends it with the reviewed brief and the rule. */
-const ShareAction = actionRef<{ messageId: number; picks: Answer[]; note?: string; brief: string; rule: Rule; dueHours?: number }, { card: string; sent: boolean; dropped: string[] }>('circle', 'share')
+const ShareAction = actionRef<{ messageId: number; picks: Answer[]; note?: string; brief: string; rule: Rule; dueHours?: number; decider?: string; tag?: 'money' | 'contract' }, { card: string; sent: boolean; dropped: string[] }>('circle', 'share')
 /** A person only: this member's signed answer. */
 const AnswerAction = actionRef<{ card: string; answers?: Answer[]; note?: string; abstain?: true }, { sent: boolean }>('circle', 'answer')
 /** A person only: ends a card before its rule, with the answers so far (`send`) or with no decision (`withdraw`). */
 const ReleaseAction = actionRef<{ card: string; how: Release }, { sent: boolean }>('circle', 'release')
 /** A person only: the standing agents of this project whose cards go to the circle with no press. */
-const HubAction = actionRef<{ agents: string[]; perDay?: number; dueHours?: number }, View>('circle', 'hub')
+const HubAction = actionRef<{ agents: string[]; perDay?: number; dueHours?: number; decider?: string }, View>('circle', 'hub')
+/** A person only, on the hub machine: makes this project's hub key; an owner pastes its code. */
+const HubKeyAction = actionRef<{ code?: string } | null, { code: string; words: string }>('circle', 'hubKey')
+/** A person only, an owner: adds a hub machine's key. */
+const AddHubAction = actionRef<{ code: string }, View>('circle', 'addHub')
+/** A person only, an owner: makes a member an owner or a member only; with two owners it waits for a co-sign. */
+const OwnerAction = actionRef<{ name: string; owner: boolean }, View & { waits?: true }>('circle', 'owner')
+/** A person only, an owner: co-signs another owner's change. */
+const CosignAction = actionRef<{ version: number }, View>('circle', 'cosign')
 /** A person only: moves this project's hub to this machine. */
 const TakeoverAction = actionRef<null, View>('circle', 'takeover')
 /** A person only: starts a circle he creates. */
@@ -45,9 +53,9 @@ const AttachAction = actionRef<{ group: string }, View>('circle', 'attach')
 /** A person only: starts GitHub's device flow. */
 const SigninAction = actionRef<null, View>('circle', 'signin')
 /** A person only, the creator: lets a GitHub login sign in. */
-const InviteAction = actionRef<{ login: string }, { invited: string; code: string }>('circle', 'invite')
-/** A person only, the creator: adds a signed-in person to the member list. */
-const ApproveAction = actionRef<{ name: string }, View>('circle', 'approve')
+const InviteAction = actionRef<{ login: string }, { invited: string; expires: string; link: string }>('circle', 'invite')
+/** A person only, an owner: adds a signed-in person with the key whose four words he compared. */
+const ApproveAction = actionRef<{ name: string; sign: string }, View>('circle', 'approve')
 const RemoveAction = actionRef<{ name: string }, View>('circle', 'remove')
 
 const row = 'flex w-full items-start gap-2 border-t border-border/60 px-3 py-2 text-left font-mono text-[0.6875rem] font-normal whitespace-normal'
@@ -103,7 +111,7 @@ function AskCircle(props: { message: Message }) {
   const [cards] = useUiState<Record<string, CardState>>(CARDS_KEY, {})
   const [step, setStep] = createSignal<'idle' | 'writing' | 'review' | 'sending'>('idle')
   const [brief, setBrief] = createSignal('')
-  const [rule, setRule] = createSignal<Rule>('all')
+  const [decider, setDecider] = createSignal('')
   const [due, setDue] = createSignal('0')
   const [error, setError] = createSignal<string>()
   const open = () => props.message.to === 'user' && props.message.reply && props.message.state === 'delivered' && props.message.id > 0
@@ -130,7 +138,9 @@ function AskCircle(props: { message: Message }) {
       setStep('sending')
       const note = draft().note.trim()
       const picks = answered(props.message.questions ?? [], draft().drafts)
-      await api.action(ShareAction, { messageId: props.message.id, picks, ...(note ? { note } : {}), brief: brief(), rule: rule(), ...(Number(due()) ? { dueHours: Number(due()) } : {}) }, { conversationId: ROOT })
+      const who = decider() || others(view.data())[0]!
+      const tag = who === 'money' || who === 'contract' ? who : undefined
+      await api.action(ShareAction, { messageId: props.message.id, picks, ...(note ? { note } : {}), brief: brief(), rule: 'all', ...(tag ? { tag } : { decider: who }), ...(Number(due()) ? { dueHours: Number(due()) } : {}) }, { conversationId: ROOT })
       await view.refetch()
       setStep('idle')
     }, 'review')
@@ -159,9 +169,11 @@ function AskCircle(props: { message: Message }) {
             </div>
             <Textarea aria-label="Brief" class="min-h-32 font-mono text-[0.75rem] leading-relaxed" value={brief()} onValueChange={setBrief} />
             <div class="flex flex-wrap items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
-              <span>Continue when</span>
-              <SegmentedControl<Rule> aria-label="Continue when" bind={[rule, setRule]}>
-                <For each={Object.keys(RULES) as Rule[]}>{(r) => <SegmentedControlItem value={r} class="max-md:h-9">{r === 'all' ? 'all answered' : r === 'any' ? 'any one' : 'majority'}</SegmentedControlItem>}</For>
+              <span>Decides</span>
+              <SegmentedControl<string> aria-label="Who decides" bind={[() => decider() || others(view.data())[0] || '', setDecider]} data-circle-decider>
+                <For each={others(view.data())}>{(name) => <SegmentedControlItem value={name} class="max-md:h-9">{cap(name)}</SegmentedControlItem>}</For>
+                <SegmentedControlItem value="money" class="max-md:h-9">all · money</SegmentedControlItem>
+                <SegmentedControlItem value="contract" class="max-md:h-9">all · contract</SegmentedControlItem>
               </SegmentedControl>
               <span>· closes</span>
               <SegmentedControl<string> aria-label="Closes with the answers so far" bind={[due, setDue]}>
@@ -194,9 +206,9 @@ function Status(props: { card: CardView; rule: Rule; view: View | undefined }) {
   const out = () => props.card.answers.filter((a) => a.abstain)
   return (
     <>
-      <Show when={props.card.body.auto}>{(auto) => <AgentStrip agent={auto().agent} project={props.card.body.project} from={props.card.from} own />}</Show>
+      <Show when={props.card.body.auto}>{(auto) => <AgentStrip agent={auto().agent} project={props.card.body.project} from={props.card.from} by={props.view?.hubKeys.find((h) => h.name === props.card.from)?.by} own />}</Show>
       <Line icon={<Faces names={props.card.asked} view={props.view} done={decided().map((a) => a.by)} />}>
-        With the circle · continues when {RULES[props.rule].toLowerCase()}
+        With the circle · {props.card.body.decider || props.card.body.tag ? decidesText(props.card.body) : `continues when ${RULES[props.rule].toLowerCase()}`}
         <Show when={decided().length}> · answered: {decided().map((a) => cap(a.by)).join(', ')}</Show>
         <Show when={out().length}> · stepped out: {out().map((a) => cap(a.by)).join(', ')}</Show>
         <Show when={waiting().length}> · waiting for {waiting().map(cap).join(', ')}</Show>
@@ -214,11 +226,11 @@ function Status(props: { card: CardView; rule: Rule; view: View | undefined }) {
 }
 
 /** Every agent-sent card says so, on every founder's screen. */
-function AgentStrip(props: { agent: string; project: string; from: string; own?: boolean }) {
+function AgentStrip(props: { agent: string; project: string; from: string; by?: string; own?: boolean }) {
   return (
     <div class="flex items-center gap-2 border-t border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-mono text-[0.6875rem] text-amber-700 first:border-t-0 dark:text-amber-400" data-circle-agent>
       <Bot class="size-3 shrink-0" />
-      <span>Sent by @{props.agent} in {props.project} on {props.own ? 'this' : `${cap(props.from)}’s`} machine. No person reviewed it.</span>
+      <span>Sent by @{props.agent} in {props.project} from {props.own ? 'this machine' : `the hub key ${props.from} that @${props.by} added`}. No person reviewed it.</span>
     </div>
   )
 }
@@ -249,7 +261,9 @@ function Unstick(props: { card: View['incoming'][number]; me: string | undefined
   const answered = () => props.card.answers.filter((a) => !a.abstain).length
   const out = () => props.card.answers.length - answered()
   const btn = 'h-7 px-2.5 text-[12px] max-md:h-11'
+  const decider = () => props.card.body.decider
   return (
+    <Show when={!decider() || decider() === props.me} fallback={<Line icon={<Users class="size-3" />}>@{decider()} closes this card with his answer. Your answer advises him.</Line>}>
     <div class="flex flex-col gap-2 border-t border-border/60 px-3 py-2" data-circle-unstick>
       <Show when={stepping()}>
         <Textarea aria-label="Why you step out" class="min-h-16 font-mono text-[0.75rem]" placeholder="Why you step out (the others and the asking agent read it)" value={note()} onValueChange={setNote} />
@@ -272,6 +286,7 @@ function Unstick(props: { card: View['incoming'][number]; me: string | undefined
       </div>
       <Show when={error()}><p class="flex items-center gap-1.5 font-mono text-[0.6875rem] text-error"><CircleAlert class="size-3" /> {error()}</p></Show>
     </div>
+    </Show>
   )
 }
 
@@ -330,9 +345,12 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
     <div class="flex min-w-0 flex-col gap-3" data-circle-pane={props.card.card}>
       <p class="flex items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
         <Avatar name={props.card.from} avatar={props.view?.members.find((m) => m.name === props.card.from)?.avatar} size="md" />
-        <span>{props.card.body.auto ? `@${props.card.body.auto.agent}` : cap(props.card.from)} asks the circle · {props.card.body.project} · {props.card.body.branch} · continues when {RULES[props.card.body.rule].toLowerCase()}<Show when={props.card.body.due}>{(due) => <> · <Due at={due()} /></>}</Show></span>
+        <span>{props.card.body.auto ? `@${props.card.body.auto.agent}` : cap(props.card.from)} asks the circle · {props.card.body.project} · {props.card.body.branch} </span>
       </p>
-      <Show when={props.card.body.auto}>{(auto) => <div class="overflow-hidden rounded-lg border border-amber-500/30"><AgentStrip agent={auto().agent} project={props.card.body.project} from={props.card.from} own={props.card.from === props.view?.me} /></div>}</Show>
+      <p class={`rounded-md border px-3 py-2 font-mono text-[0.75rem] ${props.card.body.decider === props.view?.me ? 'border-brand/40 bg-brand/10 text-foreground' : 'border-border/60 text-muted-foreground'}`} data-circle-decides>
+        <span>{props.card.body.decider === props.view?.me ? 'You decide this card. The others advise.' : props.card.body.decider ? `@${props.card.body.decider} decides this card. You advise: your answer reaches the asker.` : decidesText(props.card.body)}<Show when={props.card.body.due}>{(due) => <> · <Due at={due()} /></>}</Show></span>
+      </p>
+      <Show when={props.card.body.auto}>{(auto) => <div class="overflow-hidden rounded-lg border border-amber-500/30"><AgentStrip agent={auto().agent} project={props.card.body.project} from={props.card.from} by={props.view?.hubKeys.find((h) => h.name === props.card.from)?.by} own={props.view?.hubOwner?.here && props.view.hubOwner.name === props.card.from} /></div>}</Show>
       <Show when={!props.card.body.auto}>
         <div class="overflow-hidden rounded-lg border border-brand/30 bg-brand/5" data-circle-brief>
           <p class="px-3 pt-2.5 font-mono text-[0.6875rem] text-brand">Brief from {cap(props.card.from)}’s branch</p>
@@ -411,6 +429,21 @@ function call<T>(work: () => Promise<T>, setError: (e: string | undefined) => vo
   return work().catch((failure: unknown) => setError(errorMessage(failure)))
 }
 
+/** The invite an invite link carried (`?circle-invite=`), until Settings → Circle fills it in. */
+let opened: string | undefined
+/** An invite link opens Settings → Circle with its code filled in, on any page of Ultimate. */
+function InviteLink() {
+  onSettled(() => {
+    const url = new URL(location.href)
+    opened = url.searchParams.get('circle-invite') ?? undefined
+    if (!opened) return
+    url.searchParams.delete('circle-invite')
+    history.replaceState(history.state, '', url)
+    openSettings('circle')
+  })
+  return null
+}
+
 /** Settings → Circle: join with an invite code and GitHub, or start a circle; then invite, approve and see members. */
 function CircleSettings() {
   const view = useView()
@@ -420,11 +453,19 @@ function CircleSettings() {
   const [group, setGroup] = createSignal('founders')
   const [clientId, setClientId] = createSignal('')
   const [login, setLogin] = createSignal('')
-  const [invited, setInvited] = createSignal<string>()
+  const [invited, setInvited] = createSignal<{ invited: string; expires: string; link: string }>()
+  const [notice, setNotice] = createSignal<string>()
+  const [hubMade, setHubMade] = createSignal<{ code: string; words: string }>()
   const act = <T,>(work: () => Promise<T>) => call(async () => { await work(); await view.refetch() }, setError)
   const v = () => view.data()
+  const owner = () => !!v()?.me && !!v()?.owners.includes(v()!.me!)
+  onSettled(() => {
+    if (opened) setCode(opened)
+    opened = undefined
+  })
   return (
     <div class="flex max-w-xl flex-col gap-4 text-[0.8125rem]" data-circle-settings>
+      <For each={v()?.setup ?? []}>{(line) => <p class="flex items-start gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-amber-700 dark:text-amber-400" data-circle-setup><CircleAlert class="mt-0.5 size-3.5 shrink-0" /> {line}</p>}</For>
       <Show when={v()?.stage === 'none'}>
         <Show when={v()?.others?.length}>
           <div class="flex flex-col gap-2" data-circle-attach>
@@ -443,13 +484,25 @@ function CircleSettings() {
         </Show>
         <div class="flex flex-col gap-2" data-circle-join>
           <p class="font-medium">Join a circle</p>
-          <p class="text-muted-foreground">Paste the invite code a co-founder sent you. Then sign in with GitHub.</p>
+          <p class="text-muted-foreground">Paste the invite link a co-founder sent you. Then sign in with GitHub.</p>
           <div class="flex gap-2">
-            <Input aria-label="Invite code" class={field} placeholder="Invite code" value={code()} onValueChange={setCode} />
+            <Input aria-label="Invite link" class={field} placeholder="Invite link or code" value={code()} onValueChange={setCode} />
             <Button class="max-md:h-11" disabled={!code().trim()} onClick={() => act(() => api.action(JoinAction, { code: code() }, { conversationId: ROOT }))} data-agent-confirm="Joins the circle the invite code names">
               Join
             </Button>
           </div>
+          <Show when={hubMade()} fallback={
+            <button type="button" class="self-start text-[0.75rem] text-muted-foreground underline underline-offset-2 disabled:opacity-50" disabled={!code().trim()} onClick={() => act(async () => setHubMade(await api.action(HubKeyAction, { code: code() }, { conversationId: ROOT })))} data-agent-confirm="Sets this machine up as a hub with only its own hub key">
+              Nobody works on this machine: set it up as a hub instead
+            </button>
+          }>
+            {(m) => (
+              <div class="flex flex-col gap-1.5 rounded-md border border-brand/30 bg-brand/5 p-3" data-circle-hub-made>
+                <p>Send an owner this code. He adds it when you read him: <span class="font-mono">{m().words}</span></p>
+                <InviteCode code={m().code} />
+              </div>
+            )}
+          </Show>
         </div>
         <details class="rounded-md border border-border/60 px-3 py-2">
           <summary class="cursor-pointer text-muted-foreground">Start a new circle instead</summary>
@@ -488,8 +541,8 @@ function CircleSettings() {
         <div class="flex items-center gap-3 rounded-md border border-border/60 p-3" data-circle-waiting>
           <Avatar name={v()!.me!} size="md" />
           <div>
-            <p>Signed in as <span class="font-medium">@{v()!.me}</span>. @{v()!.creator} approves you next.</p>
-            <p class="font-mono text-[0.6875rem] text-muted-foreground">Your fingerprint: {v()!.fingerprint}</p>
+            <p>Signed in as <span class="font-medium">@{v()!.me}</span>. An owner approves you next. Read him these four words:</p>
+            <p class="font-mono text-base tracking-wide" data-circle-words>{v()!.words}</p>
           </div>
         </div>
       </Show>
@@ -497,17 +550,53 @@ function CircleSettings() {
         <div class="flex flex-col gap-1" data-circle-members>
           <p class="font-medium">{v()?.group} · {v()?.members.length} {v()?.members.length === 1 ? 'member' : 'members'} {v()?.online ? '· live' : '· offline'}</p>
           <p class="font-mono text-[0.6875rem] text-muted-foreground">Cards from {v()?.projects?.join(', ')}</p>
+          <p class="rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-muted-foreground" data-circle-owners-rule>
+            {v()!.owners.length === 1
+              ? `@${v()!.owners[0]} is the only owner and signs every change alone. Add a second owner, so a lost key never locks the team.`
+              : v()!.owners.length === 2
+                ? 'One owner adds or removes members. Owner changes need both owners. Add a third owner, or a lost key waits for the recovery code (next release).'
+                : 'One owner adds or removes members. Owner changes need two owners.'}
+          </p>
           <For each={v()?.members ?? []}>
             {(m: Person) => (
-              <div class="flex items-center gap-2.5 py-1">
+              <div class="flex flex-wrap items-center gap-2.5 py-1" data-circle-member={m.name}>
                 <Avatar name={m.name} avatar={m.avatar} size="md" />
-                <span class="flex-1">@{m.name}{m.name === v()?.creator ? ' · created the circle' : ''}{m.name === v()?.me ? ' · you' : ''}</span>
-                <span class="font-mono text-[0.6875rem] text-muted-foreground">{m.fingerprint}</span>
-                <Show when={v()?.me === v()?.creator && m.name !== v()?.creator}>
-                  <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => act(() => api.action(RemoveAction, { name: m.name }, { conversationId: ROOT }))} data-agent-confirm={`Removes @${m.name} from the circle and revokes his relay token`}>
-                    <X class="size-3.5" /> Remove
-                  </Button>
+                <span class="min-w-0 flex-1">@{m.name}<Show when={v()?.owners.includes(m.name)}><span class="ml-1.5 inline-flex items-center gap-1 rounded-full bg-brand/15 px-1.5 text-[0.6875rem] text-brand"><Crown class="size-3" /> owner</span></Show>{m.name === v()?.me ? ' · you' : ''}</span>
+                <Show when={owner()}>
+                  <Show when={v()?.owners.includes(m.name)} fallback={
+                    <>
+                      <Button size="sm" variant="outline" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(async () => setNotice((await api.action(OwnerAction, { name: m.name, owner: true }, { conversationId: ROOT })).waits ? `Making @${m.name} an owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Makes @${m.name} an owner of the team`}>
+                        <Crown class="size-3.5" /> Make owner
+                      </Button>
+                      <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => act(() => api.action(RemoveAction, { name: m.name }, { conversationId: ROOT }))} data-agent-confirm={`Removes @${m.name} from the circle and revokes his relay token`}>
+                        <X class="size-3.5" /> Remove
+                      </Button>
+                    </>
+                  }>
+                    <Show when={v()!.owners.length > 1}>
+                      <Button size="sm" variant="outline" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(async () => setNotice((await api.action(OwnerAction, { name: m.name, owner: false }, { conversationId: ROOT })).waits ? `Removing @${m.name} as owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Removes @${m.name} as owner; he stays a member`}>
+                        Remove as owner
+                      </Button>
+                    </Show>
+                  </Show>
                 </Show>
+              </div>
+            )}
+          </For>
+          <Show when={notice()}><p class="flex items-center gap-1.5 text-amber-600"><Clock class="size-3.5" /> {notice()}</p></Show>
+        </div>
+      </Show>
+      <Show when={owner() && v()?.cosign.length}>
+        <div class="flex flex-col gap-1" data-circle-cosign>
+          <p class="font-medium">Waiting for your co-sign</p>
+          <For each={v()?.cosign ?? []}>
+            {(c) => (
+              <div class="flex items-center gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
+                <Crown class="size-4 shrink-0 text-amber-600" />
+                <span class="flex-1">@{c.by} asks to {c.change}.</span>
+                <Button size="sm" class="max-md:h-11" onClick={() => act(() => api.action(CosignAction, { version: c.version }, { conversationId: ROOT }))} data-agent-confirm={`Co-signs @${c.by}'s change: ${c.change}`}>
+                  <Check class="size-3.5" /> Co-sign
+                </Button>
               </div>
             )}
           </For>
@@ -523,8 +612,8 @@ function CircleSettings() {
             {(r) => (
               <div class="flex items-center gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
                 <Avatar name={r.name} avatar={r.avatar} size="md" />
-                <span class="flex-1">@{r.github.login}<Show when={r.newKey}><span class="text-amber-600"> · asks for a new key: approve only after @{r.github.login} reads you this fingerprint</span></Show><span class="block font-mono text-[0.6875rem] text-muted-foreground">{r.fingerprint}</span></span>
-                <Button size="sm" class="max-md:h-11" onClick={() => act(() => api.action(ApproveAction, { name: r.name }, { conversationId: ROOT }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
+                <span class="flex-1">@{r.github.login}<Show when={r.newKey}><span class="text-amber-600"> · asks for a new key</span></Show><span class="block text-muted-foreground">Approve only when @{r.github.login} reads you these four words:</span><span class="block font-mono text-base tracking-wide" data-circle-words>{r.words}</span></span>
+                <Button size="sm" class="max-md:h-11" onClick={() => act(() => api.action(ApproveAction, { name: r.name, sign: r.sign }, { conversationId: ROOT }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
                   <Check class="size-3.5" /> Approve
                 </Button>
               </div>
@@ -532,23 +621,28 @@ function CircleSettings() {
           </For>
         </div>
       </Show>
-      <Show when={v()?.invite}>
+      <Show when={v()?.stage === 'member' && owner()}>
         <div class="flex flex-col gap-2" data-circle-invite>
           <p class="font-medium">Invite a co-founder</p>
           <div class="flex gap-2">
             <Input aria-label="GitHub login" class={field} placeholder="GitHub login" value={login()} onValueChange={setLogin} />
-            <Button class="max-md:h-11" disabled={!login().trim()} onClick={() => act(async () => setInvited((await api.action(InviteAction, { login: login() }, { conversationId: ROOT })).invited))} data-agent-confirm="Lets this GitHub login sign in to the circle">
+            <Button class="max-md:h-11" disabled={!login().trim()} onClick={() => act(async () => setInvited(await api.action(InviteAction, { login: login() }, { conversationId: ROOT })))} data-agent-confirm="Makes a single-use invite link for this GitHub login">
               Invite
             </Button>
           </div>
           <Show when={invited()}>
-            <p class="text-muted-foreground">Send @{invited()} the circle extension and this code.</p>
+            {(i) => (
+              <>
+                <p class="text-muted-foreground" data-circle-invite-note>A link for @{i().invited} only. It works once and ends {new Date(i().expires).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}. He opens it, signs in with GitHub and reads you four words.</p>
+                <InviteCode code={i().link} />
+              </>
+            )}
           </Show>
-          <InviteCode code={v()!.invite!} />
-          <p class="text-muted-foreground" data-circle-invite-note>The same code for every member of this group. Only GitHub users you invite can join.</p>
         </div>
       </Show>
-      <For each={v()?.setup ?? []}>{(line) => <p class="flex items-center gap-1.5 text-amber-600"><CircleAlert class="size-3.5" /> {line}</p>}</For>
+      <Show when={v()?.stage === 'member'}>
+        <HubKeys view={v()!} owner={owner()} act={act} />
+      </Show>
       <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
     </div>
   )
@@ -557,8 +651,8 @@ function CircleSettings() {
 /** This project as a company hub: which standing agents may send cards with no press, how many a day, and when they close. */
 function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown>; takeover: () => Promise<unknown> }) {
   const hub = () => props.view.hub
-  const owner = () => props.view.hubOwner?.name
-  const elsewhere = () => !!owner() && owner() !== props.view.me
+  const owner = () => props.view.hubOwner?.by
+  const elsewhere = () => !!props.view.hubOwner && !props.view.hubOwner.here
   const [perDay, setPerDay] = createSignal(String(hub()?.perDay ?? 5))
   const [dueHours, setDueHours] = createSignal(String(hub()?.dueHours ?? 72))
   const toggle = (name: string, on: boolean) => {
@@ -567,7 +661,7 @@ function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown>; 
     else agents.delete(name)
     return props.save({ agents: [...agents], perDay: Number(perDay()), dueHours: Number(dueHours()) })
   }
-  const limits = () => props.save({ agents: hub()?.agents ?? [], perDay: Number(perDay()), dueHours: Number(dueHours()) })
+  const limits = (decider = hub()?.decider) => props.save({ agents: hub()?.agents ?? [], perDay: Number(perDay()), dueHours: Number(dueHours()), ...(decider ? { decider } : {}) })
   return (
     <div class="flex flex-col gap-2" data-circle-hub>
       <p class="font-medium">Agents may ask the circle</p>
@@ -575,7 +669,7 @@ function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown>; 
       <Show when={owner()}>
         <div class={`flex items-center gap-2.5 rounded-md border p-2 ${elsewhere() ? 'border-amber-500/30 bg-amber-500/5' : 'border-border/60'}`} data-circle-hub-owner>
           <Avatar name={owner()!} avatar={props.view.members.find((m) => m.name === owner())?.avatar} />
-          <span class="flex-1">{elsewhere() ? `The hub runs on @${owner()}’s machine. Its agents’ cards go out from there only.` : 'The hub runs on this machine.'}<span class="block font-mono text-[0.6875rem] text-muted-foreground">since {new Date(props.view.hubOwner!.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></span>
+          <span class="flex-1">{elsewhere() ? `The hub runs on the machine whose key @${owner()} added. Its agents’ cards go out from there only.` : 'The hub runs on this machine, with its own hub key.'}<span class="block font-mono text-[0.6875rem] text-muted-foreground">since {new Date(props.view.hubOwner!.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></span>
           <Show when={elsewhere()}>
             <Button size="sm" variant="outline" class="max-md:h-11" onClick={() => void props.takeover()} data-agent-confirm={`Moves the ${props.view.project} hub to this machine; @${owner()}'s agents stop sending cards`}>
               Take over
@@ -597,10 +691,16 @@ function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown>; 
       <Show when={hub()?.agents.length}>
         <div class="flex flex-wrap items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
           <span>At most</span>
-          <Input aria-label="Agent cards a day" class="h-8 w-14 font-mono text-[0.75rem]" value={perDay()} onValueChange={setPerDay} onBlur={limits} />
+          <Input aria-label="Agent cards a day" class="h-8 w-14 font-mono text-[0.75rem]" value={perDay()} onValueChange={setPerDay} onBlur={() => void limits()} />
           <span>cards a day · each closes after</span>
-          <Input aria-label="Hours until an agent card closes" class="h-8 w-14 font-mono text-[0.75rem]" value={dueHours()} onValueChange={setDueHours} onBlur={limits} />
+          <Input aria-label="Hours until an agent card closes" class="h-8 w-14 font-mono text-[0.75rem]" value={dueHours()} onValueChange={setDueHours} onBlur={() => void limits()} />
           <span>hours with the answers so far</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
+          <span>Decides each agent card</span>
+          <SegmentedControl<string> aria-label="Who decides agent cards" bind={[() => hub()?.decider ?? props.view.owners[0] ?? '', (name: string) => void limits(name)]}>
+            <For each={props.view.members.map((m) => m.name)}>{(name) => <SegmentedControlItem value={name} class="max-md:h-9">{cap(name)}</SegmentedControlItem>}</For>
+          </SegmentedControl>
         </div>
       </Show>
       </Show>
@@ -608,9 +708,54 @@ function HubSettings(props: { view: View; save: (hub: Hub) => Promise<unknown>; 
   )
 }
 
+/** Hub keys: a hub machine makes its own key, an owner adds it after comparing four words, any owner revokes it. */
+function HubKeys(props: { view: View; owner: boolean; act: (work: () => Promise<unknown>) => Promise<unknown> }) {
+  const [made, setMade] = createSignal<{ code: string; words: string }>()
+  const [code, setCode] = createSignal('')
+  return (
+    <div class="flex flex-col gap-2" data-circle-hub-keys>
+      <p class="font-medium">Hub keys</p>
+      <p class="text-muted-foreground">A hub machine sends its agents’ cards with its own key, never a founder’s. Any owner can revoke it.</p>
+      <For each={props.view.hubKeys}>
+        {(h) => (
+          <div class="flex flex-wrap items-center gap-2.5 py-1" data-circle-hub-key={h.name}>
+            <KeyRound class="size-4 shrink-0 text-muted-foreground" />
+            <span class="min-w-0 flex-1 font-mono text-[0.75rem]">{h.name} · added by @{h.by}<span class="block text-muted-foreground">{h.words}</span></span>
+            <Show when={props.owner}>
+              <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => props.act(() => api.action(RemoveAction, { name: h.name }, { conversationId: ROOT }))} data-agent-confirm={`Revokes the hub key ${h.name}; its cards stop counting`}>
+                <X class="size-3.5" /> Revoke
+              </Button>
+            </Show>
+          </div>
+        )}
+      </For>
+      <Show when={props.owner}>
+        <div class="flex gap-2">
+          <Input aria-label="Hub code" class={field} placeholder="Hub code from the hub machine" value={code()} onValueChange={setCode} />
+          <Button variant="outline" class="max-md:h-11" disabled={!code().trim()} onClick={() => props.act(async () => { await api.action(AddHubAction, { code: code() }, { conversationId: ROOT }); setCode('') })} data-agent-confirm="Adds this hub machine's key to the team">
+            Add hub key
+          </Button>
+        </div>
+      </Show>
+      <Show when={made()} fallback={
+        <Button variant="ghost" class="self-start max-md:h-11" onClick={() => props.act(async () => setMade(await api.action(HubKeyAction, null, { conversationId: ROOT })))} data-agent-confirm="Makes a hub key for this project on this machine">
+          <KeyRound class="size-3.5" /> Make a hub key for {props.view.project} on this machine
+        </Button>
+      }>
+        {(m) => (
+          <div class="flex flex-col gap-1.5 rounded-md border border-brand/30 bg-brand/5 p-3" data-circle-hub-made>
+            <p>Send an owner this code. He adds it when you read him: <span class="font-mono">{m().words}</span></p>
+            <InviteCode code={m().code} />
+          </div>
+        )}
+      </Show>
+    </div>
+  )
+}
+
 function InviteCode(props: { code: string }) {
   const { copied, copy } = useCopy()
-  const share = () => navigator.share({ title: 'Circle invite code', text: props.code }).catch((error: unknown) => {
+  const share = () => navigator.share({ title: 'Circle invite', text: props.code }).catch((error: unknown) => {
     if (!(error instanceof DOMException && error.name === 'AbortError')) throw error
   })
   return (
@@ -618,7 +763,7 @@ function InviteCode(props: { code: string }) {
       <p class="rounded-md border border-border/60 bg-muted/40 px-2 py-1.5 font-mono text-[0.6875rem] break-all select-all" data-circle-invite-code>{props.code}</p>
       <div class="flex gap-2">
         <Button variant="outline" class="max-md:h-11" onClick={() => copy(props.code)}>
-          <Show when={copied()} fallback={<><Copy class="size-4" /> Copy code</>}><Check class="size-4 text-success" /> Copied</Show>
+          <Show when={copied()} fallback={<><Copy class="size-4" /> Copy</>}><Check class="size-4 text-success" /> Copied</Show>
         </Button>
         <Show when={'share' in navigator}>
           <Button variant="outline" class="max-md:h-11" onClick={share}><Share class="size-4" /> Share</Button>
@@ -642,6 +787,7 @@ function CircleSummary() {
 }
 
 export default defineWebExtension({
+  slots: { overlay: [InviteLink] },
   provides: [
     settingsSection({ id: 'circle', title: 'Circle', order: 60, summary: CircleSummary, body: CircleSettings }),
     provide(MessageExtras, AskCircle), provide(OptionMarks, useMarks), provide(InboxItems, useInboxItems)],
