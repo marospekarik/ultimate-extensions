@@ -6,7 +6,7 @@
  */
 import { DurableObject } from 'cloudflare:workers'
 import { deviceAuth } from '../crypto.ts'
-import { listRefusal, ownersOf, parseWire, writeRefusal } from '../records.ts'
+import { listRefusal, ownersOf, parseWire, STATUS_DAYS, writeRefusal } from '../records.ts'
 import type { Members, Wire } from '../records.ts'
 import { JOIN_PAGE } from './join.ts'
 
@@ -16,6 +16,9 @@ type Login = { login: string; id: number; avatar: string; device?: string }
 const MAX_BODY = 1_900_000
 const PAGE = 200
 const INVITE_DAYS = 7
+const STATUS_BYTES = 16_384
+const STATUS_EVERY = 55 * 60_000
+const STATUS_SLOTS = 40
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
 async function sha256(text: string) {
@@ -41,6 +44,7 @@ export class Group extends DurableObject<Env> {
     this.sql.exec('CREATE TABLE IF NOT EXISTS tokens (login TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, id INTEGER NOT NULL, avatar TEXT NOT NULL)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS links (hash TEXT PRIMARY KEY, login TEXT NOT NULL, expires INTEGER NOT NULL, used_by INTEGER)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS devices (hash TEXT PRIMARY KEY, login TEXT NOT NULL, device TEXT NOT NULL, id INTEGER NOT NULL, avatar TEXT NOT NULL, UNIQUE (login, device))')
+    this.sql.exec('CREATE TABLE IF NOT EXISTS statuses (login TEXT NOT NULL, slot TEXT NOT NULL, body TEXT, at INTEGER NOT NULL, PRIMARY KEY (login, slot))')
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
   }
 
@@ -137,6 +141,7 @@ export class Group extends DurableObject<Env> {
         this.sql.exec('DELETE FROM tokens WHERE login = ?', name)
         this.sql.exec('DELETE FROM devices WHERE login = ?', name)
         this.sql.exec('DELETE FROM links WHERE login = ?', name)
+        this.sql.exec('DELETE FROM statuses WHERE login = ?', name)
         for (const ws of this.ctx.getWebSockets(name)) ws.close(4001, 'removed from the circle')
         return json({ revoked: name })
       }
@@ -190,6 +195,7 @@ export class Group extends DurableObject<Env> {
     const listWhy = record.kind === 'members' ? listRefusal(list, record, this.creator(), auth.ok) : undefined
     const keyWhy = record.kind === 'join' || record.kind === 'members' || (!key && record.kind === 'propose') ? undefined : key ? auth.refusal(record, key) : 'not a member'
     if (why || listWhy || keyWhy) return json({ error: why ?? listWhy ?? keyWhy }, 403)
+    if (record.kind === 'status') return this.status(record, body)
     const held = this.sql.exec<{ body: string }>('SELECT body FROM records WHERE id = ?', record.id).toArray()[0]
     if (held) return json({ error: `${record.id} is already on the relay`, duplicate: true, sig: (JSON.parse(held.body) as { sig?: string }).sig }, 409)
     const { github: _, ...rest } = record
@@ -203,6 +209,7 @@ export class Group extends DurableObject<Env> {
         this.sql.exec('DELETE FROM tokens WHERE login = ?', gone)
         this.sql.exec('DELETE FROM devices WHERE login = ?', gone)
         this.sql.exec('DELETE FROM links WHERE login = ?', gone)
+        this.sql.exec('DELETE FROM statuses WHERE login = ?', gone)
         for (const ws of this.ctx.getWebSockets(gone)) ws.close(4001, 'removed from the circle')
       }
     }
@@ -213,11 +220,37 @@ export class Group extends DurableObject<Env> {
     return json({ seq })
   }
 
-  /** One page of the log after `seq`, then `more` (the member asks for the next page) or `caughtUp`. */
+  /**
+   * A member's status for one project: kept apart from the log, one row per member and project, replaced on each write
+   * and deleted when he stops sharing. At most one shared status per project every 55 minutes, 40 projects per member,
+   * and none older than STATUS_DAYS: the table stays small without pruning the log.
+   */
+  status(record: Extract<Wire, { kind: 'status' }>, body: string) {
+    if (body.length > STATUS_BYTES) return json({ error: `a status is at most ${STATUS_BYTES} bytes` }, 413)
+    const now = Date.now()
+    this.sql.exec('DELETE FROM statuses WHERE at < ?', now - STATUS_DAYS * 86_400_000)
+    const last = this.sql.exec<{ at: number; body: string | null }>('SELECT at, body FROM statuses WHERE login = ? AND slot = ?', record.by, record.slot).toArray()[0]
+    if (!record.seal) {
+      if (!last?.body) return json({ status: record.id })
+      this.sql.exec('UPDATE statuses SET body = NULL WHERE login = ? AND slot = ?', record.by, record.slot)
+    } else {
+      if (last && now - last.at < STATUS_EVERY) return json({ error: 'one status per project an hour', retry: last.at + STATUS_EVERY }, 429)
+      const slots = this.sql.exec<{ n: number }>('SELECT count(*) AS n FROM statuses WHERE login = ?', record.by).one().n
+      if (!last && slots >= STATUS_SLOTS) return json({ error: `at most ${STATUS_SLOTS} projects share a status per member` }, 429)
+      this.sql.exec('INSERT OR REPLACE INTO statuses (login, slot, body, at) VALUES (?, ?, ?, ?)', record.by, record.slot, body, now)
+    }
+    const message = JSON.stringify({ status: body })
+    for (const ws of this.ctx.getWebSockets()) ws.send(message)
+    return json({ status: record.id })
+  }
+
+  /** One page of the log after `seq`, then `more` (the member asks for the next page), or every shared status and `caughtUp`. */
   page(ws: WebSocket, seq: number) {
     const rows = this.after(seq)
     for (const row of rows) ws.send(JSON.stringify(row))
-    ws.send(JSON.stringify(rows.length === PAGE ? { more: rows.at(-1)!.seq } : { caughtUp: rows.at(-1)?.seq ?? seq }))
+    if (rows.length === PAGE) return ws.send(JSON.stringify({ more: rows.at(-1)!.seq }))
+    for (const { body } of this.sql.exec<{ body: string }>('SELECT body FROM statuses WHERE body IS NOT NULL AND at >= ?', Date.now() - STATUS_DAYS * 86_400_000).toArray()) ws.send(JSON.stringify({ status: body }))
+    ws.send(JSON.stringify({ caughtUp: rows.at(-1)?.seq ?? seq }))
   }
 
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
