@@ -136,9 +136,10 @@ test('the latest hub record names who runs a hub, and the relay takes a take-ove
   const records = [hub(maros, 1, '2026-12-01T00:00:00Z'), hub(vavo, 2, '2026-12-05T00:00:00Z')]
   assert.equal(hubOwner(records, '0123456789abcdef')?.owner, 'vavo')
   assert.equal(hubOwner(records, '0123456789abcdef', '2026-12-03T00:00:00Z')?.owner, 'maros')
-  const at = { group: 'g', login: 'vavo', owners: ['maros'], hubs: [], members: ['maros', 'vavo'], shareOf: () => undefined, hubHeld: (_: string, n: number) => n === 1 }
+  const at = { group: 'g', login: 'vavo', owners: ['maros'], hubs: ['vavo'], members: ['maros'], shareOf: () => undefined, hubHeld: (_: string, n: number) => n === 1 }
   assert.equal(writeRefusal(hub(vavo, 2, 'now'), at), undefined)
   assert.match(writeRefusal(hub(vavo, 3, 'now'), at)!, /take over from the latest/)
+  assert.match(writeRefusal(hub(vavo, 2, 'now'), { ...at, hubs: [], members: ['maros', 'vavo'] })!, /only a hub key runs a hub/)
 })
 
 test('with two owners, an owner change needs a second owner\'s proposal; one owner alone changes members', async () => {
@@ -190,7 +191,9 @@ test('the relay lets a hub key send cards and run a hub, nothing else, and the f
 })
 
 test('the relay refuses an owner change one owner signed alone, so it never takes the version slot or the relay\'s owner list', async () => {
-  const { relayListRefusal } = await import('../records.ts')
+  const { listRefusal } = await import('../records.ts')
+  const { deviceAuth } = await import('../crypto.ts')
+  const relayListRefusal = (current: Parameters<typeof listRefusal>[0], r: Parameters<typeof listRefusal>[1], creator: string) => listRefusal(current, r, creator, deviceAuth([r]).ok)
   const v = (version: number, by: typeof maros, owners: string[], proposal?: Wire) =>
     signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: by.name, at: 'now', list: { version, creator: 'maros', owners, members: [maros, vavo, tom].map(member) }, ...(proposal ? { proposal } : {}) } as never, by.keys)
   const three = v(5, maros, ['maros', 'vavo', 'tom']).list
@@ -207,4 +210,14 @@ test('the branch reads the decider\'s answer as the decision and the others as a
   const text = circleInput({ messageId: 1, questions, rule: 'all', decider: 'maros', asked: ['maros', 'vavo', 'tom'], given, refused: [], end: { how: 'rule' } })
   assert.match(text, /^maros decided message 1; the others advised\. maros's answer is the decision\./)
   assert.doesNotMatch(text, /ask the user one new card/)
+})
+
+test('a sealed decision body whose fields could leave decisions/ or break the frontmatter is refused', async () => {
+  const { parseDecisionBody } = await import('../records.ts')
+  const page = { path: 'wiki/decisions/a.md', title: 'A', text: 'b', approved: ['maros'], awaiting: ['vavo'], at: '2026-12-14T00:00:00Z' }
+  assert.ok(parseDecisionBody(JSON.stringify({ status: 'open', imported: [page] })))
+  for (const bad of [{ ...page, at: '../../../etc' }, { ...page, path: '../x.md' }, { ...page, title: 'a\nstatus: done' }, { ...page, approved: 'maros' }])
+    assert.equal(parseDecisionBody(JSON.stringify({ status: 'open', imported: [bad] })), undefined)
+  assert.equal(parseDecisionBody(JSON.stringify({ status: 'open', owner: 'x\ny: z' })), undefined)
+  assert.equal(parseDecisionBody('null'), undefined)
 })

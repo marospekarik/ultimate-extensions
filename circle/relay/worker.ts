@@ -5,12 +5,13 @@
  * comes from the signatures each member checks; the relay holds only ciphertext.
  */
 import { DurableObject } from 'cloudflare:workers'
-import { ownersOf, parseWire, relayListRefusal, writeRefusal } from '../records.ts'
-import type { Members } from '../records.ts'
+import { deviceAuth } from '../crypto.ts'
+import { listRefusal, ownersOf, parseWire, writeRefusal } from '../records.ts'
+import type { Members, Wire } from '../records.ts'
 import { JOIN_PAGE } from './join.ts'
 
 type Env = { GROUP: DurableObjectNamespace<Group>; CREATOR: string; GITHUB_API?: string }
-type Login = { login: string; id: number; avatar: string }
+type Login = { login: string; id: number; avatar: string; device?: string }
 
 const MAX_BODY = 1_900_000
 const PAGE = 200
@@ -25,7 +26,7 @@ async function sha256(text: string) {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (new URL(request.url).pathname === '/join') return new Response(JOIN_PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'" } })
-    const m = /^\/g\/([a-z0-9][a-z0-9-]{0,40})\/(records|ws|session|invites|revoke|hubs)$/.exec(new URL(request.url).pathname)
+    const m = /^\/g\/([a-z0-9][a-z0-9-]{0,40})\/(records|ws|session|invites|revoke|hubs|devtoken)$/.exec(new URL(request.url).pathname)
     if (!m) return json({ error: 'not found' }, 404)
     return env.GROUP.get(env.GROUP.idFromName(m[1]!)).fetch(request)
   },
@@ -39,6 +40,7 @@ export class Group extends DurableObject<Env> {
     this.sql.exec('CREATE TABLE IF NOT EXISTS records (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, body TEXT NOT NULL)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS tokens (login TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, id INTEGER NOT NULL, avatar TEXT NOT NULL)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS links (hash TEXT PRIMARY KEY, login TEXT NOT NULL, expires INTEGER NOT NULL, used_by INTEGER)')
+    this.sql.exec('CREATE TABLE IF NOT EXISTS devices (hash TEXT PRIMARY KEY, login TEXT NOT NULL, device TEXT NOT NULL, id INTEGER NOT NULL, avatar TEXT NOT NULL, UNIQUE (login, device))')
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
   }
 
@@ -55,7 +57,25 @@ export class Group extends DurableObject<Env> {
   async memberOf(request: Request): Promise<Login | undefined> {
     const token = /^Bearer (\S{16,})$/.exec(request.headers.get('authorization') ?? '')?.[1]
     if (!token) return undefined
-    return this.sql.exec<Login>('SELECT login, id, avatar FROM tokens WHERE hash = ?', await sha256(token)).toArray()[0]
+    const hash = await sha256(token)
+    return this.sql.exec<Login>('SELECT login, id, avatar FROM tokens WHERE hash = ?', hash).toArray()[0] ?? this.sql.exec<Login>('SELECT login, id, avatar, device FROM devices WHERE hash = ?', hash).toArray()[0]
+  }
+
+  /** A relay token for one device of `who`, certified on the log and not removed: removing that device deletes only it. */
+  async deviceToken(who: { login: string; id: number; avatar: string }, device: string) {
+    const key = this.latest()?.members.find((m) => m.name === who.login)?.sign
+    const live = key && this.authWith({ id: '', kind: 'join' } as unknown as Wire).devices(who.login, key).some((d) => d.device === device && !d.removed)
+    if (!live) throw new Error(`device ${device} of @${who.login} is not certified on the log, or was removed`)
+    const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
+    this.sql.exec('INSERT OR REPLACE INTO devices (hash, login, device, id, avatar) VALUES (?, ?, ?, ?, ?)', await sha256(token), who.login, device, who.id, who.avatar)
+    return token
+  }
+
+  /** The device certificates and revocations on the log, then `record`: who may sign what. */
+  authWith(record: Wire) {
+    const rows = this.sql.exec<{ body: string }>("SELECT body FROM records WHERE id LIKE 'device-%' OR id LIKE 'revoke-%' OR id LIKE 'vault-%' OR id LIKE 'propose-%' ORDER BY seq").toArray()
+    const list = this.latest()
+    return deviceAuth([...rows.map((r) => JSON.parse(r.body) as Wire), record], (name) => list?.members.find((m) => m.name === name)?.sign)
   }
 
   after(seq: number) {
@@ -64,7 +84,7 @@ export class Group extends DurableObject<Env> {
 
   /** `{ githubToken, invite? }` → `{ token, login, id, avatar, creator }`: a relay token for a member, or for the login an unused invite names. */
   async session(request: Request) {
-    const { githubToken, invite } = (await request.json().catch(() => ({}))) as { githubToken?: unknown; invite?: unknown }
+    const { githubToken, invite, device } = (await request.json().catch(() => ({}))) as { githubToken?: unknown; invite?: unknown; device?: unknown }
     if (typeof githubToken !== 'string') return json({ error: 'githubToken is required' }, 400)
     const response = await fetch(`${this.env.GITHUB_API ?? 'https://api.github.com'}/user`, {
       headers: { authorization: `Bearer ${githubToken}`, accept: 'application/vnd.github+json', 'user-agent': 'circle-relay' },
@@ -72,10 +92,14 @@ export class Group extends DurableObject<Env> {
     if (!response.ok) return json({ error: `GitHub did not accept the sign-in (${response.status}); sign in again` }, 401)
     const user = (await response.json()) as { login: string; id: number; avatar_url: string }
     const login = user.login.toLowerCase()
-    const known = this.sql.exec<{ id: number }>('SELECT id FROM tokens WHERE login = ?', login).toArray()[0]
+    const known = this.sql.exec<{ id: number }>('SELECT id FROM tokens WHERE login = ? UNION SELECT id FROM devices WHERE login = ?', login, login).toArray()[0]
     if (known && known.id !== user.id) return json({ error: `@${login} belonged to another GitHub account here; ask an owner to remove the old member first` }, 403)
     const link = typeof invite === 'string' ? this.sql.exec<{ hash: string; login: string; expires: number; used_by: number | null }>('SELECT * FROM links WHERE hash = ?', await sha256(invite)).toArray()[0] : undefined
     const member = !!known || login === this.creator() || !!this.latest()?.members.some((m) => m.name === login)
+    if (typeof device === 'string' && /^[0-9a-f]{8}$/.test(device)) {
+      if (!member) return json({ error: `@${login} is not a member yet` }, 403)
+      return this.deviceToken({ login, id: user.id, avatar: user.avatar_url }, device).then((token) => json({ token, login, id: user.id, avatar: user.avatar_url, creator: login === this.creator() }), (error: Error) => json({ error: error.message }, 403))
+    }
     if (!member) {
       if (!link) return json({ error: `@${login} is not invited to this circle; ask an owner for an invite link` }, 403)
       if (link.login !== login) return json({ error: `this invite is for @${link.login}, not @${login}` }, 403)
@@ -93,6 +117,14 @@ export class Group extends DurableObject<Env> {
     if (url.pathname.endsWith('/session') && request.method === 'POST') return this.session(request)
     const member = await this.memberOf(request)
     if (!member) return json({ error: 'sign in with GitHub first: no valid relay token' }, 401)
+    if (url.pathname.endsWith('/devtoken') && request.method === 'POST') {
+      const { device } = (await request.json().catch(() => ({}))) as { device?: unknown }
+      if (typeof device !== 'string' || !/^[0-9a-f]{8}$/.test(device) || member.device) return json({ error: 'a person token trades for one device token' }, 400)
+      return this.deviceToken(member, device).then((token) => {
+        this.sql.exec('DELETE FROM tokens WHERE login = ?', member.login)
+        return json({ token })
+      }, (error: Error) => json({ error: error.message }, 403))
+    }
     const admin = ['/revoke', '/invites', '/hubs'].find((p) => url.pathname.endsWith(p))
     if (admin) {
       if (!this.owners().includes(member.login)) return json({ error: `only an owner (${this.owners().map((o) => `@${o}`).join(', ')}) does this` }, 403)
@@ -100,8 +132,10 @@ export class Group extends DurableObject<Env> {
       if (typeof login !== 'string' || !/^[a-z0-9-]{1,39}$/i.test(login)) return json({ error: 'a GitHub login or hub name is required' }, 400)
       const name = login.toLowerCase()
       if (admin === '/revoke') {
+        if (this.sql.exec("SELECT 1 FROM records WHERE id LIKE ?", `vault-${member.login}-%`).toArray().length) return json({ error: 'you use device keys: removing a member is a signed member list, which the relay applies itself' }, 403)
         if (this.owners().includes(name)) return json({ error: `@${name} is an owner: make him a member only first` }, 400)
         this.sql.exec('DELETE FROM tokens WHERE login = ?', name)
+        this.sql.exec('DELETE FROM devices WHERE login = ?', name)
         this.sql.exec('DELETE FROM links WHERE login = ?', name)
         for (const ws of this.ctx.getWebSockets(name)) ws.close(4001, 'removed from the circle')
         return json({ revoked: name })
@@ -109,6 +143,7 @@ export class Group extends DurableObject<Env> {
       if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return json({ error: 'hash is the SHA-256 of the secret, in hex' }, 400)
       if (admin === '/hubs') {
         if (!name.startsWith('hub--')) return json({ error: 'a hub name starts with hub--' }, 400)
+        if (!this.latest()?.hubs?.some((h) => h.name === name)) return json({ error: `${name} is not on the member list: an owner adds it there first` }, 403)
         this.sql.exec('INSERT OR REPLACE INTO tokens (login, hash, id, avatar) VALUES (?, ?, 0, ?)', name, hash, '')
         return json({ hub: name })
       }
@@ -118,7 +153,7 @@ export class Group extends DurableObject<Env> {
     if (url.pathname.endsWith('/ws')) {
       if (request.headers.get('upgrade') !== 'websocket') return json({ error: 'expected a WebSocket upgrade' }, 426)
       const pair = new WebSocketPair()
-      this.ctx.acceptWebSocket(pair[1], [member.login])
+      this.ctx.acceptWebSocket(pair[1], [member.login, ...(member.device ? [`${member.login}/${member.device}`] : [])])
       let seq = Number(url.searchParams.get('after') ?? 0) || 0
       if (url.searchParams.has('paged')) this.page(pair[1], seq)
       else {
@@ -150,8 +185,11 @@ export class Group extends DurableObject<Env> {
         return share ? (JSON.parse(share) as { by: string; to: string[]; decider?: string }) : undefined
       },
     })
-    const listWhy = record.kind === 'members' ? await relayListRefusal(list, record, this.creator()) : undefined
-    if (why || listWhy) return json({ error: why ?? listWhy }, 403)
+    const auth = this.authWith(record)
+    const key = [...(list?.members ?? []), ...(list?.hubs ?? [])].find((m) => m.name === record.by)?.sign
+    const listWhy = record.kind === 'members' ? listRefusal(list, record, this.creator(), auth.ok) : undefined
+    const keyWhy = record.kind === 'join' || record.kind === 'members' || (!key && record.kind === 'propose') ? undefined : key ? auth.refusal(record, key) : 'not a member'
+    if (why || listWhy || keyWhy) return json({ error: why ?? listWhy ?? keyWhy }, 403)
     const held = this.sql.exec<{ body: string }>('SELECT body FROM records WHERE id = ?', record.id).toArray()[0]
     if (held) return json({ error: `${record.id} is already on the relay`, duplicate: true, sig: (JSON.parse(held.body) as { sig?: string }).sig }, 409)
     const { github: _, ...rest } = record
@@ -159,6 +197,19 @@ export class Group extends DurableObject<Env> {
     const seq = this.sql.exec<{ seq: number }>('INSERT INTO records (id, body) VALUES (?, ?) RETURNING seq', record.id, stored).one().seq
     const message = JSON.stringify({ seq, body: stored })
     for (const ws of this.ctx.getWebSockets()) ws.send(message)
+    if (record.kind === 'members' && list) {
+      const kept = new Set([...record.list.members.map((m) => m.name), ...(record.list.hubs ?? []).map((h) => h.name)])
+      for (const gone of [...list.members, ...(list.hubs ?? [])].map((m) => m.name).filter((n) => !kept.has(n))) {
+        this.sql.exec('DELETE FROM tokens WHERE login = ?', gone)
+        this.sql.exec('DELETE FROM devices WHERE login = ?', gone)
+        this.sql.exec('DELETE FROM links WHERE login = ?', gone)
+        for (const ws of this.ctx.getWebSockets(gone)) ws.close(4001, 'removed from the circle')
+      }
+    }
+    if (record.kind === 'revoke') {
+      this.sql.exec('DELETE FROM devices WHERE login = ? AND device = ?', record.by, record.device)
+      for (const ws of this.ctx.getWebSockets(`${record.by}/${record.device}`)) ws.close(4002, 'this device was removed')
+    }
     return json({ seq })
   }
 

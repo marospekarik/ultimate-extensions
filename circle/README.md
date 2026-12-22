@@ -19,9 +19,29 @@ rule you picked is met, with every answer in one input.
   the co-founder reads him the same four words. Approve signs that exact key into a new member list.
 - **Owners.** The creator is the first owner. One owner signs member changes. A change to the owners or to an owner's
   key needs a second owner's co-sign once there are two owners: the first owner's change waits in the others'
-  Settings as "Waiting for your co-sign". With two owners, a lost key waits for the recovery code (T2); a third owner
-  avoids that. The relay and every client check member lists the same way, so a list one owner signed alone is refused
+  Settings as "Waiting for your co-sign". A lost owner key is replaced with its recovery code, so two owners never block. The relay and every client check member lists the same way, so a list one owner signed alone is refused
   everywhere and never takes its version number.
+- **Device keys and the recovery code (v0.5).** At a one-time step in Settings → Circle, each member writes down a
+  12-word recovery code and makes a passkey. His person key signs one `vault` record that names a recovery key (made
+  by scrypt from the code) and holds his box key encrypted under the code. The recovery key certifies a device key
+  per machine, with that machine's passkeys. From then on only certified device keys sign his records, and
+  `keys.json` holds no person key. **Remove** beside a device revokes its key and its relay token; the other devices
+  keep working. On a new machine, or after losing every device, he pastes the circle's invite code under "I am a
+  member and have my recovery code", signs in with GitHub and types the code: no owner has to approve him again.
+- **Passkey on person-only actions (v0.5).** Answer, share, Step out, Send now, Withdraw, approve, remove, owner
+  changes, co-sign, invite, the hub setting, take over, hub keys, decisions and Write to repo each ask the passkey
+  (fingerprint, PIN or phone, with user verification). The server first answers with a challenge; the browser asks
+  the passkey and sends the assertion back. For a record, the challenge is the hash of the record itself, so every
+  member and the relay check the assertion too. An agent on the machine, with `curl` and a forged
+  `x-ultimate-source: person` header or with `keys.json`, gets only the challenge. A passkey belongs to one host name:
+  each address of Ultimate (localhost, the tailnet name) gets its own passkey with the recovery code. Passkeys need a
+  host name, not an IP address.
+- **Decisions (v0.5).** Settings → Decisions lists every card that was decided or sent: the question, the decider and
+  his reason (his note), the advisers' answers, an owner, an optional due date and a status (open, done, reversed),
+  searchable. A follow-up is a sealed `decision` record; only the next version from a member who was asked counts.
+  **Write to repo** starts a conversation with its own worktree that commits `decisions/YYYY-MM-DD-<slug>.md` and
+  submits it to the project's lander, which merges or opens a pull request as the project's settings say. **Import**
+  reads a folder of decision pages (default `wiki/decisions`) and logs each page that still waits on a founder.
 - **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token per group in
   `~/.ultimate/circle/token-<group>`. Both mode 0600, written atomically. A lock makes the keys once, even when
   several projects sign in at the same time. A damaged file stops circle with its path; it is never replaced.
@@ -61,7 +81,7 @@ rule you picked is met, with every answer in one input.
   Every member refuses an agent card signed by a person's key, by a revoked key, or by a key that did not run the
   hub when it sent it. **Take over** moves the hub to another hub key in the open. The relay sees a hash of the project name, not the name. Agents never
   answer, step out, send now, withdraw or change this setting.
-- **Person only.** Brief, share, answer, release and the hub setting refuse an agent's call.
+- **Person only.** Every action that changes the team refuses an agent's call, and from v0.5 also asks the passkey.
 - **Relay rules.** The relay takes a record only when its id matches its contents and its group matches the URL. Only
   an owner writes member lists, and the relay checks their signatures and co-signs; a hub key writes only cards,
   closes and hub records; a member writes only his own answers, only the asker closes his card, and only the asker or a member asked releases it. Until the
