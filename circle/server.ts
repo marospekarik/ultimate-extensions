@@ -21,7 +21,7 @@ import { ConversationsApi } from '@/../../extensions/conversations/api.ts'
 import { Standing as StandingAgents } from '@/../../extensions/subagents/api.ts'
 import { aadOf, assertionRefusal, chain, challengeOf, deviceAuth, fingerprint, fromCode, lockWithCode, memberChain, newKeys, open, openWithCode, recoveryCode, seal, signatureOk, signerOf, signWire, withId, words } from './crypto.ts'
 import type { DeviceAuth, Keys } from './crypto.ts'
-import { answersWrong, BRIEF_MAX, CARD_ID, HUB_PREFIX, NAME, ownersChanged, ownersOf, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, hubOwner, idOf, canonical, limited, NOTE_MAX, shortPicks, PASSKEY_KINDS, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
+import { answersWrong, BRIEF_MAX, CARD_ID, HUB_PREFIX, NAME, ownersChanged, ownersOf, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, hubOwner, idOf, canonical, limited, NOTE_MAX, PASSKEY_KINDS, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
 import { PASSKEY_NEED } from './records.ts'
 import type { PasskeyNeed } from './records.ts'
 import type { Answer, AnswerBody, Assertion, DecisionBody, End, Github, Given, Head, Imported, Member, Members, Passkey, Release, Rule, ShareBody, Status, Wire } from './records.ts'
@@ -449,7 +449,7 @@ async function view(host: ExtensionHost): Promise<View> {
     await loadLog(host, setting.group)
     return { ...base, ...signedIn, me: setting.me, stage: 'member', keyStep: 'device' }
   }
-  if (!joined(setting) || !token || !keys) return { ...base, ...signedIn, stage: 'signin', ...(setting.recover ? { recover: true } : {}), ...(keys ? { words: words(keys) } : {}) }
+  if (!joined(setting) || !token || !keys) return { ...base, ...signedIn, stage: 'signin', ...(setting.me ? { me: setting.me } : {}), ...(setting.recover ? { recover: true } : {}), ...(keys ? { words: words(keys) } : {}) }
   await loadLog(host, setting.group)
   const local = await readLocal(host)
   const waitingShares = local.pending.filter((w) => w.kind === 'share' && !state.records.has(w.id)).map((w) => [w.id, w] as const)
@@ -508,6 +508,7 @@ async function view(host: ExtensionHost): Promise<View> {
   const standing = Object.keys((await host.harness().snapshot(StandingAgents, ROOT_CONVERSATION_ID, context)) ?? {})
   const hub = setting.hubs[project]
   const runs = hubOwner(hubs, slotOf(setting.group, project))
+  if (keys.device && auth.devices(setting.me, keys.sign).some((d) => d.device === keys.device!.id && d.removed)) setup.unshift('This device was removed from your circle devices. To use it again, sign in with your recovery code')
   const vault = auth.vaultOf(setting.me, keys.sign)
   const keyStep = isHub(setting.me) ? undefined : !vault ? 'setup' : !keys.device || !auth.certOf(setting.me, keys.device.id, keys.sign) ? 'device' : undefined
   const devices = auth.devices(setting.me, keys.sign).filter((d) => !d.removed).map((d) => ({ id: d.device, label: d.label, at: d.at, here: d.device === keys.device?.id, hosts: d.passkeys.map((p) => p.rp) }))
@@ -663,8 +664,8 @@ function connect(host: ExtensionHost, setting: Joined, token: string) {
     }
     ws.onclose = (event) => {
       state.online = false
-      if (event.code === 4001) {
-        state.error = `@${setting.creator} removed you from the circle ${setting.group}`
+      if (event.code === 4001 || event.code === 4002) {
+        state.error = event.code === 4001 ? `An owner removed you from the circle ${setting.group}` : 'This device was removed from your circle devices. To use it again, sign in with your recovery code'
         closed = true
       }
       if (event.code === 1006 && !live) state.error = `The relay ${setting.relay} is out of reach; cards wait in the outbox`
@@ -940,7 +941,7 @@ export function decisionsOf(state: State, setting: Joined, keys: Keys, records: 
     const end = endOf(c, c.body.rule, c.asked, now())
     if (!end || end.how === 'none' || end.how === 'withdraw') continue
     const q = c.body.questions[0]?.text ?? c.body.text.split('\n')[0] ?? c.card
-    const said = (g: Given) => shortPicks(c.body.questions, g.answers) || (g.abstain ? 'stepped out' : '')
+    const said = (g: Given) => g.answers.map((x) => [x.answer].flat().join(', ')).join(' · ') || (g.abstain ? 'stepped out' : '')
     const decider = c.answers.find((g) => g.by === c.body.decider)
     const given = c.answers.filter((g) => !g.abstain)
     out.push({

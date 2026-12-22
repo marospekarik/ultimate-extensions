@@ -86,7 +86,10 @@ async function withPasskey<A, R>(ref: ActionRef<A, R>, args: A): Promise<R> {
     const need = JSON.parse(text.slice(at + PASSKEY_NEED.length)) as PasskeyNeed
     const here = need.ids.filter((p) => p.rp === location.hostname)
     if (!here.length) throw new Error(`Your passkey belongs to ${need.ids.map((p) => p.rp).join(', ')}. Open Ultimate there to confirm, or add this address as a device in Settings → Circle`)
-    const got = (await navigator.credentials.get({ publicKey: { challenge: unb64url(need.challenge), rpId: location.hostname, allowCredentials: here.map((p) => ({ type: 'public-key', id: unb64url(p.id) })), userVerification: 'required', timeout: 120_000 } })) as PublicKeyCredential | null
+    const got = (await navigator.credentials.get({ publicKey: { challenge: unb64url(need.challenge), rpId: location.hostname, allowCredentials: here.map((p) => ({ type: 'public-key', id: unb64url(p.id) })), userVerification: 'required', timeout: 120_000 } }).catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === 'NotAllowedError') throw new Error('Your passkey did not confirm it (cancelled, or no fingerprint or PIN). Nothing changed: press the button again')
+      throw error
+    })) as PublicKeyCredential | null
     if (!got) throw new Error('The passkey was not used')
     const r = got.response as AuthenticatorAssertionResponse
     return api.action(ref, { ...args, passkey: { ticket: need.ticket, assertion: { id: got.id, ad: b64url(r.authenticatorData), cd: b64url(r.clientDataJSON), sig: b64url(r.signature) } } } as A, { conversationId: ROOT })
@@ -893,6 +896,7 @@ function Decisions() {
   const [query, setQuery] = createSignal('')
   const [error, setError] = createSignal<string>()
   const [note, setNote] = createSignal<string>()
+  const [importPath, setImportPath] = createSignal('wiki/decisions')
   const act = (work: () => Promise<unknown>) => call(async () => { await work(); await view.refetch() }, setError)
   const shown = createMemo(() => {
     const q = query().trim().toLowerCase()
@@ -902,10 +906,14 @@ function Decisions() {
     <div class="flex max-w-xl flex-col gap-3 text-[0.8125rem]" data-circle-decisions>
       <div class="flex gap-2">
         <Input aria-label="Search decisions" class={field} placeholder="Search decisions" value={query()} onValueChange={setQuery} />
-        <Button variant="outline" class="max-md:h-11" onClick={() => act(async () => { const r = await withPasskey(ImportAction, {}); setNote(`Imported ${r.imported} of ${r.found} waiting decisions from wiki/decisions`) })} data-agent-confirm="Imports this repo's waiting joint decisions into the circle's log">
+        <Button variant="outline" class="max-md:h-11" onClick={() => act(async () => { const r = await withPasskey(ImportAction, { path: importPath() }); setNote(`Imported ${r.imported} of ${r.found} waiting decisions from ${importPath()}`) })} data-agent-confirm="Imports this repo's waiting joint decisions into the circle's log">
           <Download class="size-3.5" /> Import
         </Button>
       </div>
+      <details class="text-muted-foreground">
+        <summary class="cursor-pointer text-[0.75rem]">Import from folder: {importPath()}</summary>
+        <Input aria-label="Folder of decision pages" class={`${field} mt-1.5`} value={importPath()} onValueChange={setImportPath} />
+      </details>
       <Show when={note()}><p class="text-muted-foreground" data-circle-import-note>{note()}</p></Show>
       <Show when={view.data()?.stage === 'member'} fallback={<p class="text-muted-foreground">Join a circle first: Settings → Circle.</p>}>
         <Show when={shown().length} fallback={<p class="text-muted-foreground">{query() ? 'No decision matches.' : 'No decisions yet. A card the circle decided shows here.'}</p>}>
