@@ -493,8 +493,10 @@ export async function statusBody(host: ExtensionHost, share: Share): Promise<Sta
   })
   const body: StatusBody = { project: projectName(host) }
   if (share.waits) {
-    const open = await host.need(MessagesApi).openQuestions(context)
-    body.waits = part(open.map((q) => ({ at: iso(q.at), ref: q.message, title: oneLine(q.text) })))
+    const withCircle = new Set(Object.keys((await readLocal(host)).shared).map(Number))
+    const log = await host.harness().snapshot(Messages, ROOT_CONVERSATION_ID, context)
+    const open = (await host.need(MessagesApi).openQuestions(context)).filter((q) => !withCircle.has(q.message))
+    body.waits = part(open.map((q) => ({ at: iso(q.at), ref: q.message, title: oneLine(log?.messages.find((m) => m.id === q.message)?.text ?? q.text) })))
   }
   if (share.landed) {
     const landed = await host.eventLog.recent({ events: [SubmissionLanded], limit: 100 })
@@ -503,7 +505,13 @@ export async function statusBody(host: ExtensionHost, share: Share): Promise<Sta
   if (share.decided) {
     const answers = (await host.eventLog.recent({ events: [UserInputEvent], limit: 200 })).filter((e) => e.data.kind === 'answer' && e.data.message !== undefined && Date.parse(e.at) >= since)
     const log = answers.length ? await host.harness().snapshot(Messages, ROOT_CONVERSATION_ID, context) : undefined
-    body.decided = part(answers.map((e) => ({ at: iso(Date.parse(e.at)), ref: e.data.conversation, title: oneLine(log?.messages.find((m) => m.id === e.data.message)?.text ?? '') })))
+    const shared = new Set(Object.keys((await readLocal(host)).shared).map(Number))
+    const asked = answers.flatMap((e) => {
+      const re = log?.messages.find((m) => m.id === e.data.message)?.re
+      const question = re === undefined || shared.has(re) ? undefined : log?.messages.find((m) => m.id === re)
+      return question ? [{ at: iso(Date.parse(e.at)), ref: e.data.conversation, title: oneLine(question.text) }] : []
+    })
+    body.decided = part(asked)
   }
   if (share.goal) {
     const doc = host.doc('goal')
@@ -584,7 +592,7 @@ async function team(host: ExtensionHost): Promise<Team | undefined> {
   const wait = (person: string, row: TeamRow) => others.set(person, [...(others.get(person) ?? []), row])
   for (const c of cards.values()) {
     if (c.closed || c.release || endOf(c, c.body.rule, c.asked, now())) continue
-    const title = c.body.questions[0]?.text ?? oneLine(c.body.text)
+    const title = oneLine(c.body.text) || c.body.questions[0]?.text
     const sent = mine.find(([, s]) => s.card === c.card)?.[0]
     const open = { project: home, path: sent ? `/?inbox=${sent}` : `/?inbox=circle:${c.card}` }
     const waiting = c.body.decider ? (c.answers.some((a) => a.by === c.body.decider) ? [] : [c.body.decider]) : c.asked.filter((n) => !c.answers.some((a) => a.by === n))
@@ -597,14 +605,14 @@ async function team(host: ExtensionHost): Promise<Team | undefined> {
   const landed: TeamRow[] = []
   const decided: TeamRow[] = decisionsOf(state, setting, keys, decisions)
     .filter((d) => d.at >= since && !d.source)
-    .map((d) => ({ person: d.decider ?? d.asker, project: d.project, kind: 'decided', title: `${d.question} → ${d.decision}`, at: d.at, open: { project: home, path: '/?circle-team=decisions' } }))
+    .map((d) => ({ person: d.decider ?? d.asker, project: d.project, kind: 'decided', title: `${oneLine(cards.get(d.ref)?.body.text ?? '') || d.question} → ${d.decision}`, at: d.at, open: { project: home, path: '/?circle-team=decisions' } }))
   const statuses = statusesOf(state, setting, keys, list, auth)
   for (const { by, body } of statuses) {
     const open = (ref?: number): TeamRow['open'] => (by === me && ref ? { project: body.project, path: `/?conversation=${ref}` } : statusPath(by))
     const rows = (kind: TeamRow['kind'], p?: StatusPart) => (p?.items ?? []).map((i): TeamRow => ({ person: by, project: body.project, kind, ...(i.title ? { title: i.title } : {}), n: p!.n, at: i.at, open: open(i.ref) }))
     if (by !== me && body.waits?.n) wait(by, { ...rows('waits', body.waits).at(-1)!, title: body.waits.items.at(-1)?.title ?? `${body.waits.n} open ${body.waits.n === 1 ? 'question' : 'questions'}` })
     landed.push(...rows('landed', body.landed))
-    if (by !== me) decided.push(...rows('decided', body.decided))
+    decided.push(...rows('decided', body.decided))
   }
   const newest = (a: TeamRow, b: TeamRow) => b.at.localeCompare(a.at)
   return {

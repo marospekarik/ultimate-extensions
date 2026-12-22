@@ -1016,6 +1016,7 @@ const SWITCHES: { key: Exclude<keyof ShareSwitches, 'on'>; label: string; detail
   { key: 'titles', label: 'Titles', detail: 'the card and branch titles; they can name clients' },
   { key: 'goal', label: 'Goal line', detail: 'the first line of the open goal; it can name clients' },
 ]
+const clock = (at: string) => new Date(Math.max(Date.parse(at), Date.now())).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 const ago = (at: string) => {
   const h = Math.max(0, (Date.now() - Date.parse(at)) / 3_600_000)
   return h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} d`
@@ -1063,7 +1064,7 @@ function TeamSettings() {
               {(body) => <StatusLines body={body()} />}
             </Show>
             <Show when={!changed() && preview.data()?.last}>
-              <p class="mt-1.5 font-mono text-[0.6875rem] text-muted-foreground">{preview.data()!.live ? `Last sent ${ago(preview.data()!.last!)} ago, sealed for every member.` : 'Withdrawn from the relay.'}</p>
+              <p class="mt-1.5 font-mono text-[0.6875rem] text-muted-foreground">{preview.data()!.live ? `Last sent ${ago(preview.data()!.last!)} ago, sealed for every member. The next one goes out when this changes, after ${clock(preview.data()!.next!)}.` : `Withdrawn from the relay. The next status goes out after ${clock(preview.data()!.next!)}.`}</p>
             </Show>
           </div>
           <Show when={changed()}>
@@ -1145,7 +1146,7 @@ function TeamBrief() {
           <Group title="Landed" rows={t().landed} who empty="Nothing landed this week." />
           <Group title="Decided" rows={t().decided} who empty="Nothing decided this week." />
           <details class="rounded-lg border border-border/70 bg-card/60 px-3 py-2 text-muted-foreground" data-circle-team-quiet>
-            <summary class="cursor-pointer">Quiet: {t().sharing.filter((s) => s.quiet).length} projects{t().silent.length ? ` · not sharing: ${t().silent.map((n) => `@${n}`).join(', ')}` : ''}</summary>
+            <summary class="cursor-pointer">Quiet: {((n) => `${n} ${n === 1 ? 'project' : 'projects'}`)(t().sharing.filter((s) => s.quiet).length)}{t().silent.length ? ` · not sharing: ${t().silent.map((n) => `@${n}`).join(', ')}` : ''}</summary>
             <For each={t().sharing}>{(s) => <p class="font-mono text-[0.6875rem]">@{s.person} · {s.project} · {ago(s.at)} ago{s.goal ? ` · ${s.goal}` : ''}</p>}</For>
           </details>
         </div>

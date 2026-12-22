@@ -398,7 +398,7 @@ test('a status carries only what the switches allow: nothing while off, no title
   assert.deepEqual([quiet!.waits!.n, quiet!.landed!.n], [1, 1])
   const loud = await statusBody(host as never, { ...off, on: true })
   assert.equal(loud!.goal, 'Close the Acme Corp deal')
-  assert.equal(loud!.waits!.items[0]!.title, 'Pick one for Acme Corp')
+  assert.equal(loud!.waits!.items[0]!.title, 'Pick one')
   goals = []
   landed = []
 })
