@@ -2,7 +2,7 @@
   "id": "circle",
   "name": "Circle",
   "description": "Ask your founder circle on an answer card, or let a hub's agents ask it, end-to-end encrypted through a small relay.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "sdk": ">=1",
   "category": "workflow",
   "screenshots": [],

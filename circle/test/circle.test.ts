@@ -188,3 +188,23 @@ test('the relay lets a hub key send cards and run a hub, nothing else, and the f
   assert.match(words(maros.keys), /^\w+ \w+ \w+ \w+$/)
   assert.equal(words(maros.keys), words(fingerprint(maros.keys)))
 })
+
+test('the relay refuses an owner change one owner signed alone, so it never takes the version slot or the relay\'s owner list', async () => {
+  const { relayListRefusal } = await import('../records.ts')
+  const v = (version: number, by: typeof maros, owners: string[], proposal?: Wire) =>
+    signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: by.name, at: 'now', list: { version, creator: 'maros', owners, members: [maros, vavo, tom].map(member) }, ...(proposal ? { proposal } : {}) } as never, by.keys)
+  const three = v(5, maros, ['maros', 'vavo', 'tom']).list
+  assert.equal(await relayListRefusal(undefined, list(1), 'maros'), undefined)
+  assert.match((await relayListRefusal(three, v(6, tom, ['tom']), 'maros'))!, /second owner/)
+  assert.match((await relayListRefusal(three, { ...v(6, maros, ['maros', 'vavo', 'tom']), by: 'tom' } as never, 'maros'))!, /not signed by tom/)
+  const propose = signWire<Extract<Wire, { kind: 'propose' }>>({ v: 1, kind: 'propose', group: 'g', by: 'vavo', at: 'now', list: { version: 6, creator: 'maros', owners: ['tom'], members: [maros, vavo, tom].map(member) } }, vavo.keys)
+  assert.equal(await relayListRefusal(three, v(6, tom, ['tom'], propose), 'maros'), undefined)
+})
+
+test('the branch reads the decider\'s answer as the decision and the others as advice, with no new card about the difference', () => {
+  const questions: Question[] = [{ ref: '1', text: 'Which?', kind: 'choice', options: [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }] }]
+  const given = [{ by: 'vavo', answers: [{ question: 'Which?', answer: 'B' }], at: 't' }, { by: 'maros', answers: [{ question: 'Which?', answer: 'A' }], at: 't' }]
+  const text = circleInput({ messageId: 1, questions, rule: 'all', decider: 'maros', asked: ['maros', 'vavo', 'tom'], given, refused: [], end: { how: 'rule' } })
+  assert.match(text, /^maros decided message 1; the others advised\. maros's answer is the decision\./)
+  assert.doesNotMatch(text, /ask the user one new card/)
+})

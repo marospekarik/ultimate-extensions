@@ -6,7 +6,7 @@
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, verify } from 'node:crypto'
 import type { KeyObject } from 'node:crypto'
 import type { Member, Members, Seal, Unsigned, Wire } from './records.ts'
-import { canonical, idOf, ownersChanged, ownersOf, signedBytes } from './records.ts'
+import { canonical, idOf, listRefusal, signedBytes } from './records.ts'
 import { WORDS } from './words.ts'
 
 export type Keys = { sign: string; box: string; signPrivate: string; boxPrivate: string }
@@ -89,37 +89,15 @@ export function open(s: Seal, me: string, keys: Keys, aad: string): Buffer[] {
 
 export const aadOf = (group: string, id: string) => `circle/${group}/${id}`
 
-/**
- * The member list that counts. Version 1 is signed by the creator with the key whose fingerprint the user pinned. Each
- * later version is signed by an owner on the list before it. A change to the owners or an owner's key also needs a
- * second owner's `proposal` of the same list, once the list before it has two owners. Anything else is refused.
- */
+/** The member list that counts: each version passes `listRefusal`, and version 1 carries the key the user pinned. */
 export function memberChain(records: Extract<Wire, { kind: 'members' }>[], creator: string, creatorPin: string) {
   const refused: { id: string; why: string }[] = []
   let current: Members | undefined
   for (const r of records.toSorted((a, b) => a.list.version - b.list.version)) {
-    const owners = current ? ownersOf(current) : [creator]
-    const keyOf = (name: string) => (current ?? r.list).members.find((m) => m.name === name)
-    const signer = keyOf(r.by)
-    const next = ownersOf(r.list)
-    const ownersChange = !!current && ownersChanged(current, r.list)
-    const p = r.proposal
+    const first = r.list.members.find((m) => m.name === creator)
     const why =
-      !owners.includes(r.by) || r.list.creator !== creator
-        ? `only an owner (${owners.join(', ')}) changes the members`
-        : r.list.version !== (current?.version ?? 0) + 1
-          ? `version ${r.list.version} does not follow ${current?.version ?? 0}`
-          : !signer || !signatureOk(r, signer.sign)
-            ? `not signed by ${r.by}'s key`
-            : !current && creatorPin.replace(/\s/g, '') !== fingerprint(signer).replace(/\s/g, '')
-              ? `${creator}'s key does not match the fingerprint you pinned`
-              : !next.length || next.some((o) => !r.list.members.some((m) => m.name === o))
-                ? 'an owner is not on it'
-                : (r.list.hubs ?? []).some((h) => r.list.members.some((m) => m.name === h.name))
-                  ? 'a hub key has a member\'s name'
-                  : ownersChange && owners.length > 1 && !(p && p.by !== r.by && owners.includes(p.by) && p.group === r.group && canonical(p.list) === canonical(r.list) && signatureOk(p, keyOf(p.by)?.sign ?? ''))
-                    ? 'a change to the owners needs a second owner\'s signature'
-                    : undefined
+      listRefusal(current, r, creator, signatureOk) ??
+      (!current && first && creatorPin.replace(/\s/g, '') !== fingerprint(first).replace(/\s/g, '') ? `${creator}'s key does not match the fingerprint you pinned` : undefined)
     if (why) refused.push({ id: r.id, why })
     else current = r.list
   }

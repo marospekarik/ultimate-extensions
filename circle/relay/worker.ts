@@ -5,7 +5,7 @@
  * comes from the signatures each member checks; the relay holds only ciphertext.
  */
 import { DurableObject } from 'cloudflare:workers'
-import { ownersOf, parseWire, writeRefusal } from '../records.ts'
+import { ownersOf, parseWire, relayListRefusal, writeRefusal } from '../records.ts'
 import type { Members } from '../records.ts'
 import { JOIN_PAGE } from './join.ts'
 
@@ -150,7 +150,8 @@ export class Group extends DurableObject<Env> {
         return share ? (JSON.parse(share) as { by: string; to: string[]; decider?: string }) : undefined
       },
     })
-    if (why) return json({ error: why }, 403)
+    const listWhy = record.kind === 'members' ? await relayListRefusal(list, record, this.creator()) : undefined
+    if (why || listWhy) return json({ error: why ?? listWhy }, 403)
     const held = this.sql.exec<{ body: string }>('SELECT body FROM records WHERE id = ?', record.id).toArray()[0]
     if (held) return json({ error: `${record.id} is already on the relay`, duplicate: true, sig: (JSON.parse(held.body) as { sig?: string }).sig }, 409)
     const { github: _, ...rest } = record

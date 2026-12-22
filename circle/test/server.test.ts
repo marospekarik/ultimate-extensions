@@ -45,7 +45,7 @@ function makeHost() {
 const ctx = () => ({ host, by: person.by }) as never
 const list = (version: number, names: [string, Keys][]) =>
   signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: 'maros', at: `2026-12-20T00:00:0${version}Z`, list: { version, creator: 'maros', members: names.map(([name, k]) => ({ name, sign: k.sign, box: k.box })) } }, me)
-const records = () => (host.resource('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve() })) as { records: Map<string, Wire> }).records
+const records = () => (host.resource('circle.state', () => ({ group: 'g', records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve() })) as { records: Map<string, Wire> }).records
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'circle-test-'))

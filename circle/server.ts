@@ -241,8 +241,9 @@ type State = {
   /** The running log hash after each seq, as this machine received the log, and the member list version it verified. */
   hashes: Map<number, string>
   mv: number
-  /** The log read back from disk, once per process. */
+  /** The log of `group` read back from disk, once per process and group. */
   loaded?: Promise<void>
+  group?: string
   /** The outbox flush under way; the next one waits for it. */
   flushing: Promise<void>
   /** The continueBranches run under way, so the 15 s timer and `settle` never run two at once. */
@@ -266,6 +267,7 @@ const logFile = (host: ExtensionHost, group: string) => join(host.home, `circle-
 /** The log this project received before, so a restart catches up from its last seq, not from the start. */
 function loadLog(host: ExtensionHost, group: string) {
   const state = stateOf(host)
+  if (state.group !== group) Object.assign(state, { group, records: new Map(), seq: 0, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, loaded: undefined })
   state.loaded ??= readSecret(logFile(host, group)).then((text) => {
     for (const line of (text ?? '').split('\n').filter(Boolean)) {
       const { seq, body } = JSON.parse(line) as { seq: number; body: string }
@@ -388,6 +390,8 @@ async function view(host: ExtensionHost): Promise<View> {
   const owners = list ? ownersOf(list) : [setting.creator]
   const owner = owners.includes(setting.me)
   const setup = [...(state.error ? [state.error] : [])]
+  const forked = refused.find((r) => / saw (a different log|member list)/.test(r.why))
+  if (forked) setup.push(`The relay may be withholding or reordering records: ${forked.why}. Compare with another member before you trust new cards`)
   if (!list && state.online && setting.me !== setting.creator) setup.push(`No member list from @${setting.creator} matches the invite yet`)
   const lists = [...state.records.values()].filter((r): r is Extract<Wire, { kind: 'propose' }> => r.kind === 'propose' && r.group === setting.group)
   const cosign = list ? lists.filter((p) => p.list.version === list.version + 1 && owners.includes(p.by) && p.by !== setting.me).map((p) => ({ version: p.list.version, by: p.by, change: changeOf(list, p.list) })) : []
@@ -688,6 +692,7 @@ function inputFor(messageId: number, card: CardView, s: Shared, end: End) {
     messageId,
     questions: card.body.questions,
     rule: s.rule,
+    ...(card.body.decider ? { decider: card.body.decider } : {}),
     asked: s.asked,
     given: [...(card.body.picks.length ? [asker] : []), ...card.answers],
     refused: [],

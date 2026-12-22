@@ -16,7 +16,7 @@ import { MessageExtras, MessageQuestions, Body, answered, cardKey, cardOf, CARDS
 import type { CardState } from '@/../../extensions/messages/ui.solid.tsx'
 import type { Message } from '@/../../extensions/messages/refs.ts'
 import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
-import { settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
+import { openSettings, settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
 import { cardMessageId, decidesText, RULES, shortPicks } from './records.ts'
 import type { Answer, Release, Rule } from './records.ts'
 import { CircleChanged } from './refs.ts'
@@ -429,6 +429,21 @@ function call<T>(work: () => Promise<T>, setError: (e: string | undefined) => vo
   return work().catch((failure: unknown) => setError(errorMessage(failure)))
 }
 
+/** The invite an invite link carried (`?circle-invite=`), until Settings → Circle fills it in. */
+let opened: string | undefined
+/** An invite link opens Settings → Circle with its code filled in, on any page of Ultimate. */
+function InviteLink() {
+  onSettled(() => {
+    const url = new URL(location.href)
+    opened = url.searchParams.get('circle-invite') ?? undefined
+    if (!opened) return
+    url.searchParams.delete('circle-invite')
+    history.replaceState(history.state, '', url)
+    openSettings('circle')
+  })
+  return null
+}
+
 /** Settings → Circle: join with an invite code and GitHub, or start a circle; then invite, approve and see members. */
 function CircleSettings() {
   const view = useView()
@@ -445,15 +460,12 @@ function CircleSettings() {
   const v = () => view.data()
   const owner = () => !!v()?.me && !!v()?.owners.includes(v()!.me!)
   onSettled(() => {
-    const url = new URL(location.href)
-    const invite = url.searchParams.get('circle-invite')
-    if (!invite) return
-    setCode(invite)
-    url.searchParams.delete('circle-invite')
-    history.replaceState(history.state, '', url)
+    if (opened) setCode(opened)
+    opened = undefined
   })
   return (
     <div class="flex max-w-xl flex-col gap-4 text-[0.8125rem]" data-circle-settings>
+      <For each={v()?.setup ?? []}>{(line) => <p class="flex items-start gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-amber-700 dark:text-amber-400" data-circle-setup><CircleAlert class="mt-0.5 size-3.5 shrink-0" /> {line}</p>}</For>
       <Show when={v()?.stage === 'none'}>
         <Show when={v()?.others?.length}>
           <div class="flex flex-col gap-2" data-circle-attach>
@@ -631,7 +643,6 @@ function CircleSettings() {
       <Show when={v()?.stage === 'member'}>
         <HubKeys view={v()!} owner={owner()} act={act} />
       </Show>
-      <For each={v()?.setup ?? []}>{(line) => <p class="flex items-center gap-1.5 text-amber-600"><CircleAlert class="size-3.5" /> {line}</p>}</For>
       <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
     </div>
   )
@@ -776,6 +787,7 @@ function CircleSummary() {
 }
 
 export default defineWebExtension({
+  slots: { overlay: [InviteLink] },
   provides: [
     settingsSection({ id: 'circle', title: 'Circle', order: 60, summary: CircleSummary, body: CircleSettings }),
     provide(MessageExtras, AskCircle), provide(OptionMarks, useMarks), provide(InboxItems, useInboxItems)],

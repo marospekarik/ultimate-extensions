@@ -24,6 +24,43 @@ export type Github = { login: string; id: number; avatar: string }
  */
 export type Members = { version: number; creator: string; members: Member[]; owners?: string[]; hubs?: HubKey[] }
 export const ownersOf = (l: Members) => l.owners ?? [l.creator]
+/**
+ * Why member list `r` may not follow `current`, or undefined when it may. Version 1 is signed by the creator; each later
+ * version by an owner on the list before it. A change to the owners or an owner's key also needs a second owner's
+ * `proposal` of the same list, once the list before it has two owners. `signed` checks one Ed25519 signature.
+ */
+export function listRefusal(current: Members | undefined, r: Extract<Wire, { kind: 'members' }>, creator: string, signed: (w: Wire, key: string) => boolean): string | undefined {
+  const owners = current ? ownersOf(current) : [creator]
+  const keyOf = (name: string) => (current ?? r.list).members.find((m) => m.name === name)?.sign ?? ''
+  const next = ownersOf(r.list)
+  const p = r.proposal
+  if (!owners.includes(r.by) || r.list.creator !== creator) return `only an owner (${owners.join(', ')}) changes the members`
+  if (r.list.version !== (current?.version ?? 0) + 1) return `version ${r.list.version} does not follow ${current?.version ?? 0}`
+  if (!signed(r, keyOf(r.by))) return `not signed by ${r.by}'s key`
+  if (!next.length || next.some((o) => !r.list.members.some((m) => m.name === o))) return 'an owner is not on it'
+  if ((r.list.hubs ?? []).some((h) => r.list.members.some((m) => m.name === h.name))) return "a hub key has a member's name"
+  if (current && owners.length > 1 && ownersChanged(current, r.list) && !(p && p.by !== r.by && owners.includes(p.by) && p.group === r.group && canonical(p.list) === canonical(r.list) && signed(p, keyOf(p.by))))
+    return "a change to the owners needs a second owner's signature"
+  return undefined
+}
+
+/** `listRefusal` with WebCrypto, for the relay: it stores only member lists that every client would accept. */
+export async function relayListRefusal(current: Members | undefined, r: Extract<Wire, { kind: 'members' }>, creator: string) {
+  const ok = new Set<string>()
+  const keyOf = (name: string) => (current ?? r.list).members.find((m) => m.name === name)?.sign ?? ''
+  for (const w of [r, ...(r.proposal ? [r.proposal] : [])]) {
+    try {
+      const raw = Uint8Array.from(atob(keyOf(w.by).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
+      const key = await crypto.subtle.importKey('raw', raw, { name: 'Ed25519' }, false, ['verify'])
+      const sig = Uint8Array.from(atob(w.sig), (c) => c.charCodeAt(0))
+      if (await crypto.subtle.verify({ name: 'Ed25519' }, key, sig, new TextEncoder().encode(signedBytes(w)))) ok.add(w.sig)
+    } catch {
+      continue
+    }
+  }
+  return listRefusal(current, r, creator, (w) => ok.has(w.sig))
+}
+
 /** Whether `next` changes who the owners are or an owner's key: such a change needs two owners once there are two. */
 export function ownersChanged(list: Members, next: Members) {
   const [a, b] = [ownersOf(list), ownersOf(next)]
@@ -347,7 +384,7 @@ export function circleInput(args: { messageId: number; questions: Question[]; ru
     ...out.map((g) => `<answer from="${g.by}" at="${g.at}" signed="verified" stepped-out="true">\n${safe(g.note ? `Note: ${g.note}` : '(no note)')}\n</answer>`),
   ]
   const differ = differences(questions, given.filter((g) => g.answers.length).map((g) => g.answers))
-  const verdict = end.how === 'withdraw' || given.filter((g) => g.answers.length).length < 2
+  const verdict = end.how === 'withdraw' || args.decider || given.filter((g) => g.answers.length).length < 2
     ? ''
     : differ.length
       ? `\n\nThey differ on ${differ.join(', ')}. Every answer stands: before you act on ${differ.length === 1 ? 'it' : 'them'}, ask the user one new card about the difference only, naming each answer.`

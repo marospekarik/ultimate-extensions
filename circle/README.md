@@ -8,21 +8,32 @@ rule you picked is met, with every answer in one input.
 
 - **Relay.** One Cloudflare Worker with one SQLite Durable Object per group (`relay/`). It keeps a log that only grows,
   refuses a second record with the same id, and pushes each new record over a WebSocket to every member who is online.
-  A member who was offline catches up from the last record he saw.
-- **Joining.** Settings → Circle. A co-founder pastes the invite code and presses **Sign in with GitHub** (device flow:
-  a code to enter on github.com). The relay asks GitHub who he is and, when the creator invited that login, gives him
-  his own relay token. His Ultimate makes his keys and posts a signed join request with his GitHub photo.
-- **Approval.** The creator sees each request with photo, login and key fingerprint, and presses Approve. That signs a
-  new version of the member list. A request from an existing member is a key change: approve it only after he reads
-  you the fingerprint.
+  Each project keeps the log it received in `circle-log-<group>.jsonl`, so after a restart it asks only for newer
+  records, in pages of 200. One socket per project, not per team: separate sockets cost under 1 % of the free plan,
+  and the paged catch-up removes the real cost (a full replay on each reconnect).
+- **Invite links.** An owner types a GitHub login and presses **Invite**. The link works once, for that login only,
+  and ends after 7 days; the relay keeps only a hash of its secret and binds it to the GitHub user id at first use.
+  The link opens the relay's `/join` page, which opens the co-founder's Ultimate at Settings → Circle with the code
+  filled in. He presses **Join**, then **Sign in with GitHub** (device flow).
+- **Approval.** An owner sees each request with photo, login and four words from the key. He presses Approve only when
+  the co-founder reads him the same four words. Approve signs that exact key into a new member list.
+- **Owners.** The creator is the first owner. One owner signs member changes. A change to the owners or to an owner's
+  key needs a second owner's co-sign once there are two owners: the first owner's change waits in the others'
+  Settings as "Waiting for your co-sign". With two owners, a lost key waits for the recovery code (T2); a third owner
+  avoids that. The relay and every client check member lists the same way, so a list one owner signed alone is refused
+  everywhere and never takes its version number.
 - **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token per group in
   `~/.ultimate/circle/token-<group>`. Both mode 0600, written atomically. A lock makes the keys once, even when
   several projects sign in at the same time. A damaged file stops circle with its path; it is never replaced.
-- **Removal.** The creator presses Remove beside a member. That signs a new member list without him, so no new card
+- **Removal.** An owner presses Remove beside a member (an owner is made a member only first). That signs a new member list without him, so no new card
   or answer is sealed for him, and the relay deletes his token and invite and closes his connection. He keeps what he
   already read.
 - **Member list.** Version 1 is signed by the creator's key, whose fingerprint the invite code carries. Each later
-  version must be signed by the creator's key on the list before it. Anything else is refused.
+  version must be signed by an owner on the list before it, plus a second owner for owner changes. Lists from v0.3 have
+  no `owners` and count their creator as the one owner.
+- **Log hash.** Each record a member signs carries the seq and running SHA-256 hash of the log he had received, and the
+  member list version he verified. A reader whose own hash at that seq differs, or whose list is older, sees "The relay
+  may be withholding or reordering records" at the top of Settings → Circle.
 - **Encryption.** Each card and answer is sealed once with AES-256-GCM. The content key is wrapped for each member
   with X25519 and HKDF. The seal is bound to the group and the record id. Cloudflare sees only ciphertext, sizes,
   timing and member names. Card ids are random, so the relay does not see project names.
@@ -30,8 +41,10 @@ rule you picked is met, with every answer in one input.
 - **Blind on screen only.** A member's screen shows the others' picks and notes only after he answers. The asker sees
   them as they come. Each answer is sealed for every member, so a member's own machine (and an agent on it) can read
   the others' picks before he answers.
-- **Rule.** All (default), a majority or any one of the members asked. When it is met, the card is answered for the
-  asker with every answer. If he presses Send first, the branch gets the answers so far with his reply.
+- **Who decides.** The asker names one decider; the others advise. The decider's answer closes the card, and only the
+  asker or the decider can Send now or Withdraw it. A card marked **money** or **contract** has no single decider:
+  everyone asked decides. v0.3 cards keep their rule (all, majority or any). If the asker presses Send first, the
+  branch gets the answers so far with his reply.
 - **Getting a card unstuck.** On his card, a member can **Step out** (an answer marked `abstain`, with an optional
   note; the rule counts the others), **Send now** after he answered (closes it with the answers so far) or
   **Withdraw** it (no decision). Send now and Withdraw are one signed `release` record per card; the first one wins.
@@ -39,16 +52,19 @@ rule you picked is met, with every answer in one input.
 - **Deadline.** A card may carry a time after which the asker's machine closes it with the answers so far (at most 14
   days). The asker picks it on the review; hub agent cards get the project's default.
 - **Company hub.** Settings → Circle → **Agents may ask the circle** names standing agents of this project (for
-  example `@ops`, the one the automations wake). Their open cards go to every member with no press, the owner
-  included, who answers like the others. Each card shows "Sent by @ops in <project> on <owner>'s machine. No person
-  reviewed it." At most N a day (default 5); above that a card stays with the owner, with a notice. One founder's
-  machine runs a project's hub: the first to turn it on writes a signed `hub` record, and the others see "The hub runs
-  on @maros's machine" with **Take over**, which writes the next record. Every member refuses an agent card from a
-  machine that did not run the hub when it sent it. The relay sees a hash of the project name, not the name. Agents never
+  example `@ops`, the one the automations wake). Their open cards go to every member with no press, with one decider
+  the setting names (default: the first owner). Each card shows "Sent by @ops in <project> on <owner>'s machine. No person
+  reviewed it." At most N a day (default 5); above that a card stays with the owner, with a notice.
+- **Hub keys.** A hub machine makes its own key (Settings → Circle → **Make a hub key**, or "set it up as a hub" from
+  an invite on a machine with nobody at it, which then holds only this key). An owner pastes its code and compares its
+  four words; any owner can **Revoke** it. Agent cards and `hub` records are signed by the hub key, never a founder's.
+  Every member refuses an agent card signed by a person's key, by a revoked key, or by a key that did not run the
+  hub when it sent it. **Take over** moves the hub to another hub key in the open. The relay sees a hash of the project name, not the name. Agents never
   answer, step out, send now, withdraw or change this setting.
 - **Person only.** Brief, share, answer, release and the hub setting refuse an agent's call.
 - **Relay rules.** The relay takes a record only when its id matches its contents and its group matches the URL. Only
-  the creator writes member lists, a member writes only his own answers, only the asker closes his card, and only the asker or a member asked releases it. Until the
+  an owner writes member lists, and the relay checks their signatures and co-signs; a hub key writes only cards,
+  closes and hub records; a member writes only his own answers, only the asker closes his card, and only the asker or a member asked releases it. Until the
   creator approves him, a person writes only his own join request.
 - **What reaches the branch.** Answers must fit the card's questions; a note is at most 2000 characters and a brief at
   most 6000. The branch reads each answer in an `<answer from="…">` block, marked as another founder's data and not
@@ -58,12 +74,13 @@ rule you picked is met, with every answer in one input.
 
 ## Setup
 
-1. The creator deploys the relay once: `cd relay && npx wrangler deploy --var CREATOR:<his GitHub login>`.
+1. The creator deploys the relay once: `cd relay && npx wrangler deploy --var CREATOR:<his GitHub login>`. A
+   deploy keeps each group's log; old invite codes and tokens keep working.
 2. He makes a GitHub OAuth App (any homepage URL, **Enable Device Flow** on) and copies its client id.
 3. Settings → Circle → **Start a new circle**: relay URL, group name, client id. Then **Sign in with GitHub**.
-4. Per co-founder: type his GitHub login, press **Invite**, and send him the invite code.
-5. The co-founder installs this extension, pastes the code in Settings → Circle, presses **Join**, then **Sign in with
-   GitHub**. The creator presses **Approve**.
+4. Per co-founder: type his GitHub login, press **Invite**, and send him the link.
+5. The co-founder opens the link, presses **Join**, then **Sign in with GitHub**, and reads you four words. You press
+   **Approve**. Make a second owner at once.
 
 The setting lives in `~/.ultimate/settings.json` under `circle`; `projects` names the projects where the button shows.
 
