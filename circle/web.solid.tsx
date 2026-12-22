@@ -565,7 +565,7 @@ function CircleSettings() {
                 <Show when={owner()}>
                   <Show when={v()?.owners.includes(m.name)} fallback={
                     <>
-                      <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => act(async () => setNotice((await api.action(OwnerAction, { name: m.name, owner: true }, { conversationId: ROOT })).waits ? `Making @${m.name} an owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Makes @${m.name} an owner of the team`}>
+                      <Button size="sm" variant="outline" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(async () => setNotice((await api.action(OwnerAction, { name: m.name, owner: true }, { conversationId: ROOT })).waits ? `Making @${m.name} an owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Makes @${m.name} an owner of the team`}>
                         <Crown class="size-3.5" /> Make owner
                       </Button>
                       <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => act(() => api.action(RemoveAction, { name: m.name }, { conversationId: ROOT }))} data-agent-confirm={`Removes @${m.name} from the circle and revokes his relay token`}>
@@ -574,8 +574,8 @@ function CircleSettings() {
                     </>
                   }>
                     <Show when={v()!.owners.length > 1}>
-                      <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => act(async () => setNotice((await api.action(OwnerAction, { name: m.name, owner: false }, { conversationId: ROOT })).waits ? `Making @${m.name} a member only waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Makes @${m.name} a member only`}>
-                        Member only
+                      <Button size="sm" variant="outline" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(async () => setNotice((await api.action(OwnerAction, { name: m.name, owner: false }, { conversationId: ROOT })).waits ? `Removing @${m.name} as owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Removes @${m.name} as owner; he stays a member`}>
+                        Remove as owner
                       </Button>
                     </Show>
                   </Show>
