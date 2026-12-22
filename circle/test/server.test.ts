@@ -681,3 +681,47 @@ test('removing an observer drops him from the observers too, so the next member 
   assert.deepEqual(view.members.map((m) => m.name), ['maros', 'vavo'])
   assert.deepEqual(view.observers, [])
 })
+
+test('a request time that fits the pattern but is no real time is not a record, so it cannot throw in every reader', async () => {
+  vavoAsks('r-ok')
+  const bad = signWire<Extract<Wire, { kind: 'request' }>>({ ...(records().get('request-r-ok') as Extract<Wire, { kind: 'request' }>), at: '2026-99-99T99:99:99Z' } as never, vavo)
+  assert.equal(parseWire(JSON.stringify(bad)), undefined)
+  records().set('request-r-ok', bad)
+  assert.equal((await actions.state(undefined, ctx())).stage, 'member', 'the view still loads')
+})
+
+test('an agent learns nothing the policy hides: no hidden card titles from the policy preview, no titles from the status preview', async () => {
+  const tom = newKeys()
+  records().set('members-2', teamList(2, {}, [['maros', me], ['vavo', vavo], ['tom', tom]]))
+  const body = { project: 'proj', branch: '#1', text: 'Acme Corp price?', questions, picks: [], brief: 'b', rule: 'all' }
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: stamp(), card: 'c-acme', rev: 1, to: ['maros', 'tom'], decider: 'tom', seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], aadOf('g', 'share-c-acme-1')) }, vavo)
+  records().set(share.id, share)
+  await actions.setPolicy({ policy: { ...POLICY, ownerDecides: true, statusTitles: false } }, ctx())
+  assert.deepEqual((await actions.policyPreview(null, agent())).hidden, [])
+  assert.equal((await actions.policyPreview(null, ctx())).hidden.length, 1)
+  goals = [{ text: 'Close the Acme Corp deal' }]
+  const all = { on: true, waits: true, landed: true, decided: true, titles: true, goal: true }
+  const path = join(dir, '.ultimate/settings.json')
+  const s = JSON.parse(await readFile(path, 'utf8'))
+  s.circle.groups.g.share = { proj: all }
+  await writeFile(path, JSON.stringify(s))
+  for (const c of [agent(), ctx()]) {
+    const got = await actions.statusPreview({ share: all }, c)
+    assert.equal(got.body?.goal, undefined)
+    assert.ok(!JSON.stringify(got.body).includes('Acme'))
+  }
+  goals = []
+})
+
+test('making a member an observer later does not refuse the cards he sent or was asked on before', async () => {
+  const tom = newKeys()
+  records().set('members-2', teamList(2, {}, [['maros', me], ['vavo', vavo], ['tom', tom]]))
+  const body = { project: 'proj', branch: '#1', text: 'Before', questions, picks: [], brief: 'b', rule: 'all' }
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'tom', at: stamp(), card: 'c-before', rev: 1, to: ['maros', 'vavo'], decider: 'maros', seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'tom', sign: tom.sign, box: tom.box }], aadOf('g', 'share-c-before-1')) }, tom)
+  records().set(share.id, share)
+  const asked = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: stamp(), card: 'c-asked', rev: 1, to: ['maros', 'tom'], decider: 'maros', seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], aadOf('g', 'share-c-asked-1')) }, vavo)
+  records().set(asked.id, asked)
+  const view = await actions.role({ name: 'tom', observer: true }, ctx())
+  assert.deepEqual(view.observers, ['tom'])
+  assert.deepEqual(view.incoming.map((c) => c.card).toSorted(), ['c-asked', 'c-before'])
+})

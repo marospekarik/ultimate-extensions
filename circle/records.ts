@@ -170,7 +170,7 @@ export type Share = { on: boolean; waits: boolean; landed: boolean; decided: boo
 export const SHARE_DEFAULT: Share = { on: false, waits: true, landed: true, decided: true, titles: false, goal: false }
 export const STATUS_ITEMS = 5
 export const STATUS_DAYS = 7
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
+const ISO = { test: (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(Date.parse(v)).toISOString().replace(/\.\d+Z$/, 'Z') === v }
 const partOk = (v: unknown) => {
   const p = v as StatusPart | undefined
   if (p === undefined) return true

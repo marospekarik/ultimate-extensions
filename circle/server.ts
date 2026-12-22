@@ -361,7 +361,7 @@ const headOf = (host: ExtensionHost): Head => {
  * record then also carries his passkey's assertion: without `args.passkey` it throws the challenge for the browser.
  */
 const mine = async <W extends Wire>(host: ExtensionHost, setting: Joined, keys: Keys, fields: Omit<W, 'v' | 'group' | 'by' | 'at' | 'head' | 'id' | 'sig' | 'dev' | 'pk'>, args?: unknown) => {
-  if (!OBSERVER_KINDS.has(fields.kind as string) && observing(host, setting)) throw new Error('You observe this team: you read what is sealed for you, and you change nothing')
+  if (!OBSERVER_KINDS.has(fields.kind as string) && (await observing(host, setting))) throw new Error('You observe this team: you read what is sealed for you, and you change nothing')
   const dev = !isHub(setting.me) && keys.device ? { dev: keys.device.id } : {}
   const draft = withId<W>({ v: 1, group: setting.group, by: setting.me, at: now(), head: headOf(host), ...dev, ...fields } as unknown as Omit<W, 'id' | 'sig'>)
   const signed = dev.dev && PASSKEY_KINDS.has(draft.kind) ? await confirmed(host, setting, keys, args, draft) : draft
@@ -416,9 +416,10 @@ const authOf = (state: State, group: string) => {
 }
 
 /** Whether this machine's person observes the team, by the newest member list it received. */
-const observing = (host: ExtensionHost, setting: Joined) => {
-  const lists = [...stateOf(host).records.values()].filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members' && r.group === setting.group)
-  return observersOf(lists.toSorted((a, b) => b.list.version - a.list.version)[0]?.list ?? { version: 0, creator: '', members: [] }).includes(setting.me)
+const observing = async (host: ExtensionHost, setting: Joined) => {
+  const { keys } = await secretsOf(host, setting.group, setting.me)
+  const list = keys && derive(stateOf(host), setting, keys).list
+  return !!list && observersOf(list).includes(setting.me)
 }
 /** Who a record for the whole team is sealed for: `names`, and the observers when the policy lets them read. */
 const sealFor = (list: Members, policy: Policy, names: string[]) => readersOf(list, [...names, ...(policy.observers ? observersOf(list) : [])])
@@ -483,7 +484,7 @@ function derive(state: State, setting: Joined, keys: Keys, openUnder?: Policy) {
     const sealedFor = 'seal' in r && r.seal ? Object.keys(r.seal.keys) : []
     const reason = !signer
       ? `${r.by} is not a member`
-      : observers.includes(r.by) && !OBSERVER_KINDS.has(r.kind)
+      : policies.at(r.id).observers.includes(r.by) && !OBSERVER_KINDS.has(r.kind)
         ? `@${r.by} observes the team and writes nothing`
         : !policies.at(r.id).policy.observers && sealedFor.some((n) => policies.at(r.id).observers.includes(n))
           ? 'it was sealed for an observer, which the team policy did not allow'
@@ -503,7 +504,7 @@ function derive(state: State, setting: Joined, keys: Keys, openUnder?: Policy) {
       const owner = body.auto && hubOwner(hubs, slotOf(setting.group, body.project), r.at)?.owner
       if (body.auto && owner !== r.by) throw new Error(`an agent card from ${r.by}, but ${owner ? `@${owner}` : 'nobody'} runs the ${body.project} hub`)
       if (r.decider && body.tag) throw new Error('a money or contract card has no single decider')
-      if (r.to.some((n) => observers.includes(n))) throw new Error('an observer is never asked')
+      if (r.to.some((n) => policies.at(r.id).observers.includes(n))) throw new Error('an observer is never asked')
       const broke = cardRefusal(policies.at(r.id).policy, list, { from: r.by, asked: r.to, auto: !!body.auto, rule: body.rule, ...(body.tag ? { tag: body.tag } : {}), ...(r.decider ? { decider: r.decider } : {}) })
       if (broke) throw new Error(broke)
       cards.set(r.card, { card: r.card, from: r.by, at: r.at, body: { ...body, ...(r.decider ? { decider: r.decider } : {}) }, images: opened.images, asked: r.to, answers: [] })
@@ -547,6 +548,10 @@ function derive(state: State, setting: Joined, keys: Keys, openUnder?: Policy) {
   }
   for (const r of all) {
     if (r.kind !== 'request' || (r.by !== setting.me && r.to !== setting.me)) continue
+    if (!Number.isFinite(Date.parse(r.at))) {
+      refused.push({ id: r.id, why: 'its time is not a real time' })
+      continue
+    }
     const day = all.filter((x) => x.kind === 'request' && x.by === r.by && x.at <= r.at && x.at > iso(Date.parse(r.at) - 86_400_000)).length
     if (!check(r, () => (isHub(r.by) || r.to === r.by || !workersOf(list).includes(r.to) ? 'a request goes to one other member' : day > REQUESTS_PER_DAY ? `@${r.by} sent more than ${REQUESTS_PER_DAY} requests in a day` : undefined))) continue
     const body = sealedOpen(r, parseRequestBody)
@@ -646,7 +651,7 @@ export async function statusBody(host: ExtensionHost, share: Share): Promise<Sta
 async function publishStatus(host: ExtensionHost, retract = false) {
   const setting = await settingOf(host)
   const project = projectName(host)
-  if (!setting || !joined(setting) || isHub(setting.me) || !setting.projects.includes(project) || observing(host, setting)) return
+  if (!setting || !joined(setting) || isHub(setting.me) || !setting.projects.includes(project) || (await observing(host, setting))) return
   const { token, keys } = await secretsOf(host, setting.group, setting.me)
   if (!token || !keys?.device) return
   const local = await readLocal(host)
@@ -1750,7 +1755,7 @@ export const actions = {
   async statusPreview(args: unknown, ctx: ActionContext) {
     const setting = joinedSetting(await settingOf(ctx.host))
     const trial = ctx.by.source === 'person' ? shareArg((args as { share?: unknown } | null)?.share) : undefined
-    const share = trial ?? shareOf(setting, projectName(ctx.host))
+    const share = await policyShare(ctx.host, setting, trial ?? shareOf(setting, projectName(ctx.host)))
     const last = (await readLocal(ctx.host)).status
     return { share, body: (await statusBody(ctx.host, share)) ?? null, ...(last?.at ? { last: iso(last.at), next: iso(last.at + STATUS_HOUR), live: !!last.hash } : {}) }
   },
@@ -1965,7 +1970,7 @@ export const actions = {
     if (!body) throw new Error('Write the team prompt first')
     if (body.includes(TEAM_START) || body.includes(TEAM_END)) throw new Error('The team prompt may not contain the circle section markers')
     const { setting, keys } = await ready(ctx.host)
-    if (observing(ctx.host, setting)) throw new Error('You observe this team: you read what is sealed for you, and you change nothing')
+    if (await observing(ctx.host, setting)) throw new Error('You observe this team: you read what is sealed for you, and you change nothing')
     if (keys.device) await confirmed(ctx.host, setting, keys, args, { op: 'teamPrompt', project: projectName(ctx.host), body })
     return { conversation: await writeTeamPrompt(ctx.host, setting.group, body) }
   },
@@ -2020,7 +2025,7 @@ export const actions = {
       const why = !c.closed && !c.release && !endOf(c, c.body.rule, c.asked, now()) && openRefusal(next, list, c)
       return why ? [{ card: c.card, from: c.from, title: oneLine(c.body.text) || c.body.questions[0]?.text || c.card, why }] : []
     })
-    return { policy: next, hidden, loosens: loosens(policy.policy, next), owners: ownersOf(list).length }
+    return { policy: next, hidden: ctx.by.source === 'person' ? hidden : [], loosens: loosens(policy.policy, next), owners: ownersOf(list).length }
   },
   /** `{ policy }`: an owner sets the team policy. A tightening takes one owner; a loosening waits for a second owner's co-sign. */
   async setPolicy(args: unknown, ctx: ActionContext) {
@@ -2039,6 +2044,7 @@ export const actions = {
     personOnly(ctx)
     const version = (args as { version?: unknown } | null)?.version
     const { setting, token, keys, list, policy } = await ready(ctx.host)
+    if (!ownersOf(list).includes(setting.me)) throw new Error('Only an owner co-signs a change to the team policy')
     const proposal = [...stateOf(ctx.host).records.values()].find((r): r is Extract<Wire, { kind: 'propose-policy' }> => r.kind === 'propose-policy' && r.group === setting.group && r.version === version && r.by !== setting.me && ownersOf(list).includes(r.by))
     if (!proposal || version !== policy.version + 1) throw new Error('That policy no longer waits: the policy moved on')
     const w = await mine<Extract<Wire, { kind: 'policy' }>>(ctx.host, setting, keys, { kind: 'policy', version: proposal.version, policy: proposal.policy, proposal }, args)
