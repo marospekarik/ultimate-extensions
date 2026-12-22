@@ -52,6 +52,15 @@ rule you picked is met, with every answer in one input.
   landed and decided, with quiet projects folded; each row opens its card. **Activity** lists every signed change to
   the team (approvals, removals, owners, devices, cards) from the verified log. Other extensions read the brief through
   `CircleApi.team()` (`api.ts`); another project reads it over HTTP as the `circle/team` action.
+- **Requests (v0.7).** Settings → Team → **Ask a person** sends one member a request for input or for work, sealed for
+  him and you and signed with your passkey. An agent may only draft one (the `ask` action from an agent keeps a draft
+  in your Inbox); only your press sends it, and the reply then reaches the drafting conversation as another person's
+  data. The receiver sees it in his Inbox and answers in his own words, asks a question back, declines, or presses
+  **Give to my agent**: a new conversation in the project where he pressed it, with the scope he picked (**Read and
+  answer**: the read tool only; **Work in a worktree**: read, edit, write and bash in its own worktree) and the scope
+  line naming project, model and tools. Nothing runs before that press. The agent's answer waits in the pane for his
+  review; only his press on **Send back** seals and returns it. Open requests count in the team brief. At most 20
+  requests a day per member and 100 messages per request; the relay refuses request times more than 10 minutes off.
 - **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token per group in
   `~/.ultimate/circle/token-<group>`. Both mode 0600, written atomically. A lock makes the keys once, even when
   several projects sign in at the same time. A damaged file stops circle with its path; it is never replaced.
