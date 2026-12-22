@@ -16,13 +16,14 @@ import { acquireLock } from '@/../../lib/lock.ts'
 import { CircleChanged } from './refs.ts'
 import { CircleApi } from './api.ts'
 import { hubCode, inviteCode, inviteLink, parseHubCode, parseInvite } from './invite.ts'
+import type { Role } from './invite.ts'
 import { Messages, MessagesApi } from '@/../../extensions/messages/api.ts'
 import type { Message } from '@/../../extensions/messages/api.ts'
 import { ConversationsApi } from '@/../../extensions/conversations/api.ts'
 import { Standing as StandingAgents } from '@/../../extensions/subagents/api.ts'
 import { aadOf, assertionRefusal, chain, challengeOf, deviceAuth, fingerprint, fromCode, lockWithCode, memberChain, newKeys, open, openWithCode, recoveryCode, seal, signatureOk, signerOf, signWire, withId, words } from './crypto.ts'
 import type { DeviceAuth, Keys } from './crypto.ts'
-import { cardRefusal, loosens, OBSERVER_KINDS, observersOf, parseDecisionBody, parseReplyBody, parseRequestBody, parseStatusBody, POLICY_DEFAULT, POLICY_SWITCHES, policyRefusal, REPLIES_MAX, REQUESTS_PER_DAY, SHARE_DEFAULT, STATUS_DAYS, STATUS_ITEMS, workersOf } from './records.ts'
+import { cardRefusal, inviteSees, loosens, OBSERVER_KINDS, observersOf, parseDecisionBody, parseReplyBody, parseRequestBody, parseStatusBody, POLICY_DEFAULT, POLICY_SWITCHES, policyRefusal, REPLIES_MAX, REQUESTS_PER_DAY, SHARE_DEFAULT, STATUS_DAYS, STATUS_ITEMS, workersOf } from './records.ts'
 import type { Policy, PolicyAt, ReplyKind, RequestBody, Share, StatusBody, StatusItem, StatusPart, Team, TeamRow } from './records.ts'
 import { SubmissionLanded } from '@/../../extensions/workspaces/api.ts'
 import { UserInputEvent } from '@/../../shared/events.ts'
@@ -187,7 +188,8 @@ type Shared = { card: string; at: string; rule: Rule; asked: string[]; auto?: tr
 /** `held`: agent cards over the day's limit, by message id, that stay with the owner only. */
 /** `status`: the hash of the last status body this project published, and when. */
 /** `asks`: per request, the conversation that drafted it, the branch Give to my agent started, and whether its end was delivered or seen. */
-type Local = { shared: { [messageId: string]: Shared }; pending: Wire[]; held: number[]; status?: { hash: string; at: number }; asks: { [req: string]: Ask }; drafts: Draft[] }
+/** `invites`: the role each login was invited with from this machine, and when the link ends; never the link itself. */
+type Local = { shared: { [messageId: string]: Shared }; pending: Wire[]; held: number[]; status?: { hash: string; at: number }; asks: { [req: string]: Ask }; drafts: Draft[]; invites: { [login: string]: { role: Role; expires: string } } }
 type Ask = { conversation?: number; branch?: number; delivered?: true; seen?: true }
 /** A request an agent drafted: it stays on this machine until the person presses Send. */
 export type Draft = { id: string; to: string; body: RequestBody; conversation?: number; at: string }
@@ -195,10 +197,10 @@ export type Draft = { id: string; to: string; body: RequestBody; conversation?: 
 const localFile = (host: ExtensionHost) => join(host.home, 'circle.json')
 async function readLocalAt(path: string): Promise<Local> {
   const text = await readSecret(path)
-  if (text === undefined) return { shared: {}, pending: [], held: [], asks: {}, drafts: [] }
+  if (text === undefined) return { shared: {}, pending: [], held: [], asks: {}, drafts: [], invites: {} }
   try {
     const read = JSON.parse(text) as Partial<Local>
-    return { shared: read.shared ?? {}, pending: read.pending ?? [], held: read.held ?? [], ...(read.status ? { status: read.status } : {}), asks: read.asks ?? {}, drafts: read.drafts ?? [] }
+    return { shared: read.shared ?? {}, pending: read.pending ?? [], held: read.held ?? [], ...(read.status ? { status: read.status } : {}), asks: read.asks ?? {}, drafts: read.drafts ?? [], invites: read.invites ?? {} }
   } catch {
     throw new Error(`${path} is damaged: it holds the circle's outbox. Restore it, or move it away to start with an empty outbox`)
   }
@@ -247,7 +249,11 @@ export type View = {
   projects?: string[]
   members: Person[]
   /** `newKey`: the person is a member already and asks to replace his key; approve only after he confirms it. */
-  requests: (Person & { github: Github; words: string; sign: string; newKey?: true })[]
+  requests: (Person & { github: Github; words: string; sign: string; newKey?: true; invited?: Role })[]
+  /** The invites this machine sent that are not used or ended yet. */
+  invites?: { login: string; role: Role; expires: string }[]
+  /** For an owner: what a person invited with each role will see, from the policy and this project's share switches. */
+  sees?: { [role in Role]: string[] }
   incoming: (CardView & { mine?: Given })[]
   outgoing: { [messageId: string]: CardView & { rule: Rule } }
   refused: { id: string; why: string }[]
@@ -816,9 +822,11 @@ async function view(host: ExtensionHost): Promise<View> {
   const requests = owner
     ? joins
         .filter((j) => j === joins.findLast((x) => x.by === j.by) && !list?.members.some((m) => m.name === j.by && m.sign === j.sign) && !removedSince(state, setting.group, j))
-        .map((j) => ({ name: j.by, fingerprint: fingerprint(j), words: words(j), sign: j.sign, avatar: j.github!.avatar, github: j.github!, ...(list?.members.some((m) => m.name === j.by) ? { newKey: true as const } : {}) }))
+        .map((j) => ({ name: j.by, fingerprint: fingerprint(j), words: words(j), sign: j.sign, avatar: j.github!.avatar, github: j.github!, ...(list?.members.some((m) => m.name === j.by) ? { newKey: true as const } : { ...(local.invites[j.by] ? { invited: local.invites[j.by]!.role } : {}) }) }))
     : []
   if (!member) return { ...common, stage: 'waiting', requests }
+  const invites = owner ? Object.entries(local.invites).filter(([login, i]) => i.expires > now() && !list?.members.some((m) => m.name === login)).map(([login, i]) => ({ login, ...i })) : []
+  const sees = owner ? { member: inviteSees('member', policy.policy, shareOf(setting, project), project), observer: inviteSees('observer', policy.policy, shareOf(setting, project), project) } : undefined
   const enabled = setting.projects.includes(project)
   const first = setting.projects[0] === project
   const incoming = [...cards.values()]
@@ -849,7 +857,7 @@ async function view(host: ExtensionHost): Promise<View> {
     return { ...q, ...(who ? { waitsOn: who } : {}), ...(mineOf?.branch ? { branch: mineOf.branch } : {}), ...(answer ? { agentAnswer: answer } : {}), ...(mineOf?.seen || mineOf?.delivered ? { seen: true as const } : {}) }
   }))
   const model = asks.some((q) => q.waitsOn === setting.me && q.to === setting.me) ? (await hostDefault(host)).model : undefined
-  return { ...common, stage: 'member', enabled, requests, incoming, outgoing, standing, devices, asks, drafts: local.drafts, ...(model ? { agentModel: `${model.provider}/${model.modelId}` } : {}), decisions: decisionsOf(state, setting, keys, decisions), ...(keyStep ? { keyStep } : {}), ...(hub ? { hub } : {}), ...(runs ? { hubOwner: { name: runs.owner, by: list?.hubs?.find((h) => h.name === runs.owner)?.by ?? runs.owner, at: runs.at, here: runs.owner === hub?.key } } : {}) }
+  return { ...common, stage: 'member', enabled, requests, invites, ...(sees ? { sees } : {}), incoming, outgoing, standing, devices, asks, drafts: local.drafts, ...(model ? { agentModel: `${model.provider}/${model.modelId}` } : {}), decisions: decisionsOf(state, setting, keys, decisions), ...(keyStep ? { keyStep } : {}), ...(hub ? { hub } : {}), ...(runs ? { hubOwner: { name: runs.owner, by: list?.hubs?.find((h) => h.name === runs.owner)?.by ?? runs.owner, at: runs.at, here: runs.owner === hub?.key } } : {}) }
 }
 
 /** One signed change to the team, in words: who did it, when, and the record it rests on. */
@@ -1818,16 +1826,25 @@ export const actions = {
     await signIn(ctx.host, setting)
     return view(ctx.host)
   },
-  /** `{ login }`: an owner makes a single-use invite link for one GitHub login; it expires in 7 days. */
+  /**
+   * `{ login, role }`: an owner makes a single-use invite link for one GitHub login; it expires in 7 days. This machine
+   * keeps the role, so his approval card offers it first; he still approves only after comparing the four words.
+   */
   async invite(args: unknown, ctx: ActionContext) {
     personOnly(ctx)
     const login = String((args as { login?: unknown } | null)?.login ?? '').trim().replace(/^@/, '').toLowerCase()
+    const role = (args as { role?: unknown } | null)?.role
+    if (role !== 'member' && role !== 'observer') throw new Error('Pick the role: member or observer')
     const { setting, token, list } = await ready(ctx.host)
     if (!ownersOf(list).includes(setting.me)) throw new Error('Only an owner invites')
-    await passkeyFor(ctx.host, args, 'invite', { login })
+    if (list.members.some((m) => m.name === login)) throw new Error(`@${login} is a member already`)
+    await passkeyFor(ctx.host, args, 'invite', { login, role })
     const secret = randomBytes(32).toString('hex')
     const got = await relayAdmin(setting, token, 'invites', { login, hash: sha(secret) })
-    return { invited: login, expires: got.expires as string, link: inviteLink({ ...JSON.parse(Buffer.from(inviteOf(setting), 'base64url').toString()), login, secret }) }
+    const expires = String(got.expires)
+    await updateLocal(ctx.host, (l) => void (l.invites[login] = { role, expires }))
+    await changed(ctx.host, setting.group)
+    return { invited: login, role, expires, link: inviteLink({ ...JSON.parse(Buffer.from(inviteOf(setting), 'base64url').toString()), login, secret, role, expires }) }
   },
   /**
    * The one-time move to device keys, the same step on a second machine and after losing everything:

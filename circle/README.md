@@ -11,10 +11,14 @@ rule you picked is met, with every answer in one input.
   Each project keeps the log it received in `circle-log-<group>.jsonl`, so after a restart it asks only for newer
   records, in pages of 200. One socket per project, not per team: separate sockets cost under 1 % of the free plan,
   and the paged catch-up removes the real cost (a full replay on each reconnect).
-- **Invite links.** An owner types a GitHub login and presses **Invite**. The link works once, for that login only,
-  and ends after 7 days; the relay keeps only a hash of its secret and binds it to the GitHub user id at first use.
-  The link opens the relay's `/join` page, which opens the co-founder's Ultimate at Settings → Circle with the code
-  filled in. He presses **Join**, then **Sign in with GitHub** (device flow).
+- **Invite links (one screen, v0.8.1).** The invite card shows the GitHub login, the role (member or observer), the
+  scope (the group and its projects), the expiry (7 days, single use) and **What they will see**, built from the team
+  policy and this project's share switches only, never from a card or a title. One passkey press sends it. The link
+  works once, for that login only; the relay keeps only a hash of its secret and binds it to the GitHub user id at
+  first use. The owner's machine keeps the role, so his approval card offers that role first. The role in the link
+  only tells the joiner what he joins: approval still needs the owner's press after the four words match. The link
+  opens the relay's `/join` page, which opens the co-founder's Ultimate at Settings → Circle with the code filled in.
+  He reads who invites him, as what and until when, presses **Join**, and GitHub's device sign-in starts at once.
 - **Approval.** An owner sees each request with photo, login and four words from the key. He presses Approve only when
   the co-founder reads him the same four words. Approve signs that exact key into a new member list.
 - **Owners.** The creator is the first owner. One owner signs member changes. A change to the owners or to an owner's
@@ -132,7 +136,7 @@ rule you picked is met, with every answer in one input.
    deploy keeps each group's log; old invite codes and tokens keep working.
 2. He makes a GitHub OAuth App (any homepage URL, **Enable Device Flow** on) and copies its client id.
 3. Settings → Circle → **Start a new circle**: relay URL, group name, client id. Then **Sign in with GitHub**.
-4. Per co-founder: type his GitHub login, press **Invite**, and send him the link.
+4. Per co-founder: type his GitHub login, pick the role, check what he will see, press **Send invite**, and send him the link.
 5. The co-founder opens the link, presses **Join**, then **Sign in with GitHub**, and reads you four words. You press
    **Approve**. Make a second owner at once.
 

@@ -294,11 +294,38 @@ test('an invite link joins with its single-use secret; sign-in sends the secret 
 })
 
 test('an owner\'s invite posts only the secret\'s hash to the relay', async () => {
-  const got = await actions.invite({ login: 'tom' }, ctx())
+  const got = await actions.invite({ login: 'tom', role: 'member' }, ctx())
   const posted = relay.posted.find((p) => p.includes('/invites'))!
   const secret = JSON.parse(Buffer.from(got.link.split('#')[1]!, 'base64url').toString()).secret as string
   assert.ok(!posted.includes(secret))
   assert.ok(posted.includes((await import('node:crypto')).createHash('sha256').update(secret).digest('hex')))
+})
+
+test('the one-screen invite: the role must be picked, an agent or a member cannot invite, and the owner\'s approval offers the invited role', async () => {
+  await assert.rejects(actions.invite({ login: 'tom' }, ctx()), /Pick the role/)
+  await assert.rejects(actions.invite({ login: 'tom', role: 'owner' }, ctx()), /Pick the role/)
+  await assert.rejects(actions.invite({ login: 'tom', role: 'observer' }, { host, by: { source: 'agent' } } as never), /Only a person/)
+  await assert.rejects(actions.invite({ login: 'vavo', role: 'member' }, ctx()), /member already/)
+  const got = await actions.invite({ login: 'Tom', role: 'observer' }, ctx())
+  const code = JSON.parse(Buffer.from(got.link.split('#')[1]!, 'base64url').toString())
+  assert.equal(code.role, 'observer')
+  assert.equal(code.expires, got.expires)
+  const view = await actions.state(undefined, ctx())
+  assert.deepEqual(view.invites, [{ login: 'tom', role: 'observer', expires: got.expires }])
+  assert.match(view.sees!.observer.join('\n'), /policy seals nothing for observers/)
+  assert.ok(!JSON.stringify(view.sees).includes('Acme'))
+  const tom = newKeys()
+  const joined = signWire<Extract<Wire, { kind: 'join' }>>({ v: 1, kind: 'join', group: 'g', by: 'tom', at: stamp(), sign: tom.sign, box: tom.box, github: { login: 'tom', id: 7, avatar: '' } }, tom)
+  records().set(joined.id, joined)
+  assert.equal((await actions.state(undefined, ctx())).requests.find((r) => r.name === 'tom')?.invited, 'observer')
+})
+
+test('a circle.json kept from 0.8.0 (no invites) still gives the view and takes a new invite after a hot reload', async () => {
+  await mkdir(join(dir, 'project-home'), { recursive: true })
+  await writeFile(join(dir, 'project-home/circle.json'), JSON.stringify({ shared: {}, pending: [], held: [], asks: {}, drafts: [] }))
+  assert.deepEqual((await actions.state(undefined, ctx())).invites, [])
+  await actions.invite({ login: 'tom', role: 'member' }, ctx())
+  assert.equal((await actions.state(undefined, ctx())).invites?.[0]?.role, 'member')
 })
 
 test('with two owners, making a third one waits for the second owner, who co-signs it', async () => {

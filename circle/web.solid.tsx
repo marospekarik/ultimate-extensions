@@ -24,6 +24,7 @@ import { projectHref } from '@/../../extensions/projects/ui.solid.tsx'
 import { cardMessageId, decidesText, PASSKEY_NEED, POLICY_SWITCHES, RULES, shortPicks } from './records.ts'
 import type { Answer, Passkey, PasskeyNeed, Policy, Release, Rule, Share as ShareSwitches, Status, StatusBody, StatusPart, Team, TeamRow } from './records.ts'
 import { CircleChanged } from './refs.ts'
+import type { Role } from './invite.ts'
 import type { ActivityRow, AskView, CardView, DecisionView, Draft, Hub, Person, Scope, View } from './server.ts'
 
 const StateAction = actionRef<null, View>('circle', 'state')
@@ -57,7 +58,8 @@ const AttachAction = actionRef<{ group: string }, View>('circle', 'attach')
 /** A person only: starts GitHub's device flow. */
 const SigninAction = actionRef<null, View>('circle', 'signin')
 /** A person only, the creator: lets a GitHub login sign in. */
-const InviteAction = actionRef<{ login: string }, { invited: string; expires: string; link: string }>('circle', 'invite')
+const InviteAction = actionRef<{ login: string; role: Role }, Invited>('circle', 'invite')
+type Invited = { invited: string; role: Role; expires: string; link: string }
 /** A person only, an owner: adds a signed-in person with the key whose four words he compared. */
 const ApproveAction = actionRef<{ name: string; sign: string; observer?: boolean }, View>('circle', 'approve')
 const RemoveAction = actionRef<{ name: string }, View>('circle', 'remove')
@@ -540,8 +542,6 @@ function CircleSettings() {
   const [relay, setRelay] = createSignal('')
   const [group, setGroup] = createSignal('founders')
   const [clientId, setClientId] = createSignal('')
-  const [login, setLogin] = createSignal('')
-  const [invited, setInvited] = createSignal<{ invited: string; expires: string; link: string }>()
   const [notice, setNotice] = createSignal<string>()
   const [hubMade, setHubMade] = createSignal<{ code: string; words: string }>()
   const act = <T,>(work: () => Promise<T>) => call(async () => { await work(); await view.refetch() }, setError)
@@ -572,13 +572,14 @@ function CircleSettings() {
         </Show>
         <div class="flex flex-col gap-2" data-circle-join>
           <p class="font-medium">Join a circle</p>
-          <p class="text-muted-foreground">Paste the invite link a co-founder sent you. Then sign in with GitHub.</p>
+          <p class="text-muted-foreground">Paste the invite link a co-founder sent you, and press Join. GitHub confirms who you are next.</p>
           <div class="flex gap-2">
             <Input aria-label="Invite link" class={field} placeholder="Invite link or code" value={code()} onValueChange={setCode} />
-            <Button class="max-md:h-11" disabled={!code().trim()} onClick={() => act(() => api.action(JoinAction, { code: code() }, { conversationId: ROOT }))} data-agent-confirm="Joins the circle the invite code names">
+            <Button class="max-md:h-11" disabled={!code().trim()} onClick={() => act(async () => { await api.action(JoinAction, { code: code() }, { conversationId: ROOT }); await api.action(SigninAction, null, { conversationId: ROOT }) })} data-agent-confirm="Joins the circle the invite code names and starts the GitHub sign-in">
               Join
             </Button>
           </div>
+          <Show when={readInvite(code())}>{(i) => <p class="font-mono text-[0.6875rem] text-muted-foreground" data-circle-join-summary>@{i().creator} invites {i().login ? `@${i().login}` : 'you'} to {i().group}{i().role ? ` as ${i().role === 'observer' ? 'an observer, who only reads' : 'a member'}` : ''}{i().expires ? ` · ends ${day(i().expires!)}` : ''}</p>}</Show>
           <button type="button" class="self-start text-[0.75rem] text-muted-foreground underline underline-offset-2 disabled:opacity-50" disabled={!code().trim()} onClick={() => act(() => api.action(RecoverAction, { code: code() }, { conversationId: ROOT }))} data-agent-confirm="Signs in to recover your membership with your recovery code">
             I am a member and have my recovery code (a new device, or a lost one)
           </button>
@@ -720,11 +721,11 @@ function CircleSettings() {
               <div class="flex items-center gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
                 <Avatar name={r.name} avatar={r.avatar} size="md" />
                 <span class="flex-1">@{r.github.login}<Show when={r.newKey}><span class="text-amber-600"> · asks for a new key</span></Show><span class="block text-muted-foreground">Approve only when @{r.github.login} reads you these four words:</span><span class="block font-mono text-base tracking-wide" data-circle-words>{r.words}</span></span>
-                <Button size="sm" class="max-md:h-11" onClick={() => act(() => withPasskey(ApproveAction, { name: r.name, sign: r.sign }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
-                  <Check class="size-3.5" /> Approve
+                <Button size="sm" variant={r.invited === 'observer' ? 'outline' : 'default'} class="max-md:h-11" onClick={() => act(() => withPasskey(ApproveAction, { name: r.name, sign: r.sign }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
+                  <Check class="size-3.5" /> {r.invited === 'observer' ? 'As member' : 'Approve'}
                 </Button>
-                <Button size="sm" variant="outline" class="max-md:h-11" onClick={() => act(() => withPasskey(ApproveAction, { name: r.name, sign: r.sign, observer: true }))} data-circle-approve-observer data-agent-confirm={`Adds @${r.github.login} as an observer, who only reads`}>
-                  As observer
+                <Button size="sm" variant={r.invited === 'observer' ? 'default' : 'outline'} class="max-md:h-11" onClick={() => act(() => withPasskey(ApproveAction, { name: r.name, sign: r.sign, observer: true }))} data-circle-approve-observer data-agent-confirm={`Adds @${r.github.login} as an observer, who only reads`}>
+                  <Show when={r.invited === 'observer'}><Check class="size-3.5" /> Approve as observer</Show><Show when={r.invited !== 'observer'}>As observer</Show>
                 </Button>
               </div>
             )}
@@ -732,23 +733,7 @@ function CircleSettings() {
         </div>
       </Show>
       <Show when={v()?.stage === 'member' && owner()}>
-        <div class="flex flex-col gap-2" data-circle-invite>
-          <p class="font-medium">Invite a co-founder</p>
-          <div class="flex gap-2">
-            <Input aria-label="GitHub login" class={field} placeholder="GitHub login" value={login()} onValueChange={setLogin} />
-            <Button class="max-md:h-11" disabled={!login().trim()} onClick={() => act(async () => setInvited(await withPasskey(InviteAction, { login: login() })))} data-agent-confirm="Makes a single-use invite link for this GitHub login">
-              Invite
-            </Button>
-          </div>
-          <Show when={invited()}>
-            {(i) => (
-              <>
-                <p class="text-muted-foreground" data-circle-invite-note>A link for @{i().invited} only. It works once and ends {new Date(i().expires).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}. He opens it, signs in with GitHub and reads you four words.</p>
-                <InviteCode code={i().link} />
-              </>
-            )}
-          </Show>
-        </div>
+        <InviteCard view={v()!} act={act} />
       </Show>
       <Show when={v()?.stage === 'member' && v()?.devices.length}>
         <Devices view={v()!} act={act} />
@@ -758,6 +743,80 @@ function CircleSettings() {
       </Show>
       <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
     </div>
+  )
+}
+
+const day = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+/** What an invite code says, for the joiner to read before he presses Join; the server checks the code itself. */
+function readInvite(code: string): { creator: string; group: string; login?: string; role?: Role; expires?: string } | undefined {
+  try {
+    const v = JSON.parse(atob(code.trim().replace(/^.*#/, '').replace(/-/g, '+').replace(/_/g, '/'))) as { [k: string]: unknown }
+    const str = (x: unknown) => (typeof x === 'string' && x.length <= 80 ? x : undefined)
+    const role = v.role === 'member' || v.role === 'observer' ? v.role : undefined
+    return str(v.creator) && str(v.group) ? { creator: str(v.creator)!, group: str(v.group)!, ...(str(v.login) ? { login: str(v.login) } : {}), ...(role ? { role } : {}), ...(str(v.expires) ? { expires: str(v.expires) } : {}) } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The one-screen invite: who, which role, which scope, until when, and what they will see; one passkey press sends it. */
+function InviteCard(props: { view: View; act: (work: () => Promise<unknown>) => Promise<unknown> }) {
+  const [login, setLogin] = createSignal('')
+  const [role, setRole] = createSignal<Role>('member')
+  const [sent, setSent] = createSignal<Invited>()
+  const who = () => login().trim().replace(/^@/, '').toLowerCase()
+  const row = 'flex items-start gap-3 border-t border-border/60 px-3 py-2.5 max-md:flex-col max-md:gap-1'
+  const label = 'w-24 shrink-0 text-muted-foreground'
+  return (
+    <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-invite>
+      <p class="px-3 py-2.5 font-medium">Invite a co-founder</p>
+      <Show when={sent()} fallback={
+        <>
+          <label class={row}>
+            <span class={label}>GitHub login</span>
+            <Input aria-label="GitHub login" class={field} placeholder="their GitHub login" value={login()} onValueChange={setLogin} />
+          </label>
+          <div class={row}>
+            <span class={label}>Role</span>
+            <SegmentedControl<Role> aria-label="Role" bind={[role, setRole]} data-circle-invite-role>
+              <SegmentedControlItem value="member" class="max-md:h-9">Member</SegmentedControlItem>
+              <SegmentedControlItem value="observer" class="max-md:h-9">Observer</SegmentedControlItem>
+            </SegmentedControl>
+          </div>
+          <div class={row}>
+            <span class={label}>Scope</span>
+            <span>{props.view.group} · cards from {props.view.projects?.join(', ')}</span>
+          </div>
+          <div class={row}>
+            <span class={label}>Expires</span>
+            <span>In 7 days. The link works once, only for {who() ? `@${who()}` : 'this login'}'s GitHub.</span>
+          </div>
+          <div class="border-t border-border/60 bg-muted/30 px-3 py-2.5" data-circle-invite-sees>
+            <p class="mb-1.5 font-mono text-[0.6875rem] text-muted-foreground uppercase">What they will see</p>
+            <ul class="flex flex-col gap-0.5">
+              <For each={props.view.sees?.[role()] ?? []}>{(line) => <li>{line}</li>}</For>
+            </ul>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 border-t border-border/60 px-3 py-2.5">
+            <Button class="max-md:h-11" disabled={!who()} onClick={() => props.act(async () => setSent(await withPasskey(InviteAction, { login: who(), role: role() })))} data-agent-confirm="Makes a single-use invite link for this GitHub login">
+              <Fingerprint class="size-4" /> Send invite
+            </Button>
+            <span class="font-mono text-[0.6875rem] text-muted-foreground">Then they sign in with GitHub, read you four words, and you approve.</span>
+          </div>
+        </>
+      }>
+        {(i) => (
+          <div class="flex flex-col gap-2 border-t border-border/60 px-3 py-2.5" data-circle-invite-sent>
+            <p data-circle-invite-note>A link for @{i().invited} only, as {i().role === 'observer' ? 'an observer' : 'a member'}. It works once and ends {day(i().expires)}. Send it to them.</p>
+            <InviteCode code={i().link} />
+            <button type="button" class="self-start text-[0.75rem] text-muted-foreground underline underline-offset-2" onClick={() => { setSent(undefined); setLogin('') }}>Invite someone else</button>
+          </div>
+        )}
+      </Show>
+      <For each={props.view.invites ?? []}>
+        {(i) => <p class="border-t border-border/60 px-3 py-2 font-mono text-[0.6875rem] text-muted-foreground" data-circle-invite-open={i.login}>Invited @{i.login} as {i.role} · ends {day(i.expires)} · not joined yet</p>}
+      </For>
+    </section>
   )
 }
 

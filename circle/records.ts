@@ -169,6 +169,29 @@ export type StatusBody = { project: string; waits?: StatusPart; landed?: StatusP
 export type Share = { on: boolean; waits: boolean; landed: boolean; decided: boolean; titles: boolean; goal: boolean }
 export const SHARE_DEFAULT: Share = { on: false, waits: true, landed: true, decided: true, titles: false, goal: false }
 export const STATUS_ITEMS = 5
+/**
+ * What a person invited with `role` will see, in words, from the policy in force and this project's share switches.
+ * Built from switches only, never from a card or a title, so any caller may read it.
+ */
+export function inviteSees(role: 'member' | 'observer', policy: Policy, share: Share, project: string): string[] {
+  const parts = share.on ? (['waits', 'landed', 'decided', 'titles', 'goal'] as const).filter((k) => share[k] && (policy.statusTitles || (k !== 'titles' && k !== 'goal'))) : []
+  const mine = `Your status from ${project}: ${parts.length ? parts.join(', ') : 'nothing, sharing is off'}`
+  const statuses = policy.statusTitles ? 'Team statuses, as each member shares them' : 'Team statuses as counts and times, with no titles (policy)'
+  const never = 'Never your files, your machine, your agents or your model subscriptions'
+  if (role === 'observer')
+    return policy.observers
+      ? ['Cards, decisions and statuses for the whole team, read only', statuses, mine, 'Cannot answer, ask, share or change anything', never]
+      : ['Only the member list: the policy seals nothing for observers', 'Turn on "Observers read the team" in the policy to let them read', never]
+  return [
+    'Cards the team asks them, which they answer',
+    policy.agentCards ? 'Cards from the hub agents' : 'No cards from hub agents (policy)',
+    'Decisions on the cards they were asked',
+    policy.workRequests ? 'Requests from a member, for input or for work in a worktree' : 'Requests from a member, for input only (policy)',
+    statuses,
+    mine,
+    never,
+  ]
+}
 export const STATUS_DAYS = 7
 const ISO = { test: (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(Date.parse(v)).toISOString().replace(/\.\d+Z$/, 'Z') === v }
 const partOk = (v: unknown) => {
