@@ -443,3 +443,10 @@ test('only a person tries switches in the preview: an agent or another project g
   assert.equal(person.body?.goal, 'Close the Acme Corp deal')
   goals = []
 })
+
+test('a state kept from before 0.6 (no statuses) still gives the team brief after a hot reload', async () => {
+  const state = host.resource('circle.state', () => undefined) as unknown as { statuses?: unknown }
+  delete state.statuses
+  const team = await actions.team(undefined, ctx())
+  assert.deepEqual(team!.sharing, [])
+})
