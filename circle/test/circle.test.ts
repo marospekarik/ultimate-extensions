@@ -36,7 +36,7 @@ test('only the creator changes the member list, in order, and the first list mat
   assert.deepEqual(memberChain([list(1)], 'maros', pin).list?.members.map((m) => m.name), ['maros', 'vavo', 'tom'])
   const byVavo = memberChain([list(1), list(2, vavo, [vavo, tom])], 'maros', pin)
   assert.equal(byVavo.list?.version, 1)
-  assert.match(byVavo.refused[0]!.why, /only maros/)
+  assert.match(byVavo.refused[0]!.why, /only an owner \(maros\)/)
   const forged = { ...list(2, maros, [maros, vavo]), list: { version: 2, creator: 'maros', members: [member(maros), member(tom), { name: 'eve', sign: tom.keys.sign, box: tom.keys.box }] } }
   assert.match(memberChain([list(1), forged], 'maros', pin).refused[0]!.why, /not signed/)
   assert.match(memberChain([list(1)], 'maros', fingerprint(vavo.keys)).refused[0]!.why, /fingerprint you pinned/)
@@ -79,12 +79,12 @@ test('after a removal, the member list drops him and a new seal does not open fo
 
 test('the relay refuses a record whose id lies, a member list not from the creator, and others\' answers or closes', async () => {
   const { writeRefusal } = await import('../records.ts')
-  const at = { group: 'g', login: 'vavo', creator: 'maros', members: ['maros', 'vavo'], shareOf: () => ({ by: 'maros', to: ['vavo'] }), hubHeld: () => false }
+  const at = { group: 'g', login: 'vavo', owners: ['maros'], hubs: [], members: ['maros', 'vavo'], shareOf: () => ({ by: 'maros', to: ['vavo'] }), hubHeld: () => false }
   const answer = signWire<Extract<Wire, { kind: 'answer' }>>({ v: 1, kind: 'answer', group: 'g', by: 'vavo', at: 'now', card: 'c-x', rev: 1, seal: { eph: 'e', keys: {}, parts: [] } }, vavo.keys)
   assert.equal(writeRefusal(answer, at), undefined)
   assert.match(writeRefusal({ ...answer, id: 'answer-c-x-1-tom' }, at)!, /id does not match/)
   assert.match(writeRefusal({ ...answer, group: 'other', id: answer.id }, at)!, /for group other/)
-  assert.match(writeRefusal(list(2, vavo, [vavo]), at)!, /only @maros/)
+  assert.match(writeRefusal(list(2, vavo, [vavo]), at)!, /only an owner \(@maros\)/)
   assert.match(writeRefusal(answer, { ...at, members: ['maros'] })!, /not on the member list/)
   const closed = signWire<Extract<Wire, { kind: 'closed' }>>({ v: 1, kind: 'closed', group: 'g', by: 'vavo', at: 'now', card: 'c-x', reason: 'answered' }, vavo.keys)
   assert.match(writeRefusal(closed, at)!, /who shared a card closes/)
@@ -112,7 +112,7 @@ test('a member who steps out is not counted; when all step out nobody decided', 
 
 test('the relay takes a release only from the asker or a member asked on that card', () => {
   const release = (by: typeof vavo) => signWire<Extract<Wire, { kind: 'release' }>>({ v: 1, kind: 'release', group: 'g', by: by.name, at: 'now', card: 'c-x', how: 'send' }, by.keys)
-  const at = (login: string) => ({ group: 'g', login, creator: 'maros', members: ['maros', 'vavo', 'tom'], shareOf: () => ({ by: 'maros', to: ['vavo'] }), hubHeld: () => false })
+  const at = (login: string) => ({ group: 'g', login, owners: ['maros'], hubs: [], members: ['maros', 'vavo', 'tom'], shareOf: () => ({ by: 'maros', to: ['vavo'] }), hubHeld: () => false })
   assert.equal(writeRefusal(release(vavo), at('vavo')), undefined)
   assert.equal(writeRefusal(release(maros), at('maros')), undefined)
   assert.match(writeRefusal(release(tom), at('tom'))!, /only the asker or a member asked/)
@@ -136,7 +136,55 @@ test('the latest hub record names who runs a hub, and the relay takes a take-ove
   const records = [hub(maros, 1, '2026-12-01T00:00:00Z'), hub(vavo, 2, '2026-12-05T00:00:00Z')]
   assert.equal(hubOwner(records, '0123456789abcdef')?.owner, 'vavo')
   assert.equal(hubOwner(records, '0123456789abcdef', '2026-12-03T00:00:00Z')?.owner, 'maros')
-  const at = { group: 'g', login: 'vavo', creator: 'maros', members: ['maros', 'vavo'], shareOf: () => undefined, hubHeld: (_: string, n: number) => n === 1 }
+  const at = { group: 'g', login: 'vavo', owners: ['maros'], hubs: [], members: ['maros', 'vavo'], shareOf: () => undefined, hubHeld: (_: string, n: number) => n === 1 }
   assert.equal(writeRefusal(hub(vavo, 2, 'now'), at), undefined)
   assert.match(writeRefusal(hub(vavo, 3, 'now'), at)!, /take over from the latest/)
+})
+
+test('with two owners, an owner change needs a second owner\'s proposal; one owner alone changes members', async () => {
+  const { ownersOf } = await import('../records.ts')
+  const v = (version: number, by: typeof maros, owners: string[], members = [maros, vavo, tom], proposal?: Wire) =>
+    signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: by.name, at: 'now', list: { version, creator: 'maros', owners, members: members.map(member) }, ...(proposal ? { proposal } : {}) } as never, by.keys)
+  const two = [list(1), v(2, maros, ['maros', 'vavo'])]
+  assert.deepEqual(ownersOf(memberChain(two, 'maros', pin).list!), ['maros', 'vavo'], 'one owner adds the second alone')
+  const alone = memberChain([...two, v(3, vavo, ['vavo'])], 'maros', pin)
+  assert.match(alone.refused[0]!.why, /second owner/)
+  assert.equal(memberChain([...two, v(3, vavo, ['maros', 'vavo'], [maros, vavo])], 'maros', pin).list?.version, 3, 'removing a member needs one owner')
+  const propose = signWire<Extract<Wire, { kind: 'propose' }>>({ v: 1, kind: 'propose', group: 'g', by: 'maros', at: 'now', list: { version: 3, creator: 'maros', owners: ['maros', 'vavo', 'tom'], members: [maros, vavo, tom].map(member) } }, maros.keys)
+  assert.deepEqual(ownersOf(memberChain([...two, v(3, vavo, ['maros', 'vavo', 'tom'], undefined, propose)], 'maros', pin).list!), ['maros', 'vavo', 'tom'])
+  const self = signWire<Extract<Wire, { kind: 'propose' }>>({ ...propose, by: 'vavo' } as never, vavo.keys)
+  assert.match(memberChain([...two, v(3, vavo, ['maros', 'vavo', 'tom'], undefined, self)], 'maros', pin).refused[0]!.why, /second owner/)
+  const newKey = make('maros')
+  assert.match(memberChain([...two, v(3, vavo, ['maros', 'vavo'], [newKey, vavo, tom])], 'maros', pin).refused[0]!.why, /second owner/, 'a new key for an owner is an owner change')
+})
+
+test('a v0.3 member list without owners still verifies, with its creator as the one owner', async () => {
+  const { ownersOf } = await import('../records.ts')
+  const chain = memberChain([list(1), list(2, maros, [maros, vavo])], 'maros', pin)
+  assert.deepEqual(ownersOf(chain.list!), ['maros'])
+  assert.equal(parseWire(JSON.stringify(list(1)))?.kind, 'members')
+})
+
+test('the decider\'s answer ends a card; an adviser\'s does not, and only the asker or the decider releases it', () => {
+  const g = (by: string, abstain?: true) => ({ by, answers: [], at: 't', ...(abstain ? { abstain } : {}) })
+  const body = { decider: 'vavo' }
+  assert.equal(endOf({ answers: [g('tom')], body }, 'all', ['vavo', 'tom'], 'now'), undefined)
+  assert.deepEqual(endOf({ answers: [g('tom'), g('vavo')], body }, 'all', ['vavo', 'tom'], 'now'), { how: 'rule' })
+  assert.deepEqual(endOf({ answers: [g('vavo', true)], body }, 'all', ['vavo', 'tom'], 'now'), { how: 'none' })
+  const release = (by: typeof vavo) => signWire<Extract<Wire, { kind: 'release' }>>({ v: 1, kind: 'release', group: 'g', by: by.name, at: 'now', card: 'c-x', how: 'send' }, by.keys)
+  const at = (login: string) => ({ group: 'g', login, owners: ['maros'], hubs: [], members: ['maros', 'vavo', 'tom'], shareOf: () => ({ by: 'maros', to: ['vavo', 'tom'], decider: 'vavo' }), hubHeld: () => false })
+  assert.equal(writeRefusal(release(vavo), at('vavo')), undefined)
+  assert.match(writeRefusal(release(tom), at('tom'))!, /@vavo, who decides/)
+})
+
+test('the relay lets a hub key send cards and run a hub, nothing else, and the four words are stable', async () => {
+  const { words } = await import('../crypto.ts')
+  const hub = make('hub--a1b2c3d4')
+  const at = { group: 'g', login: hub.name, owners: ['maros'], hubs: [hub.name], members: ['maros', 'vavo'], shareOf: () => undefined, hubHeld: () => false }
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: hub.name, at: 'now', card: 'c-h', rev: 1, to: ['maros'], seal: { eph: 'e', keys: {}, parts: [] } }, hub.keys)
+  assert.equal(writeRefusal(share, at), undefined)
+  const answer = signWire<Extract<Wire, { kind: 'answer' }>>({ v: 1, kind: 'answer', group: 'g', by: hub.name, at: 'now', card: 'c-x', rev: 1, seal: { eph: 'e', keys: {}, parts: [] } }, hub.keys)
+  assert.match(writeRefusal(answer, at)!, /hub key only/)
+  assert.match(words(maros.keys), /^\w+ \w+ \w+ \w+$/)
+  assert.equal(words(maros.keys), words(fingerprint(maros.keys)))
 })

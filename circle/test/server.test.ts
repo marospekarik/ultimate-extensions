@@ -45,7 +45,7 @@ function makeHost() {
 const ctx = () => ({ host, by: person.by }) as never
 const list = (version: number, names: [string, Keys][]) =>
   signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: 'maros', at: `2026-12-20T00:00:0${version}Z`, list: { version, creator: 'maros', members: names.map(([name, k]) => ({ name, sign: k.sign, box: k.box })) } }, me)
-const records = () => (host.resource('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), flushing: Promise.resolve() })) as { records: Map<string, Wire> }).records
+const records = () => (host.resource('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve() })) as { records: Map<string, Wire> }).records
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'circle-test-'))
@@ -95,15 +95,15 @@ test('a damaged keys.json fails loudly with its path instead of becoming "no key
 
 test('a share the relay refuses leaves the card free to share again', async () => {
   relay.handle = (_p, _b, res) => res.writeHead(413).end('{"error":"too big"}')
-  await assert.rejects(actions.share({ messageId: 5, brief: 'b' }, ctx()), /refused.*too big/)
+  await assert.rejects(actions.share({ messageId: 5, brief: 'b', decider: 'vavo' }, ctx()), /refused.*too big/)
   relay.handle = (_p, _b, res) => res.writeHead(200).end('{"seq":2}')
-  const shared = await actions.share({ messageId: 5, brief: 'b' }, ctx())
+  const shared = await actions.share({ messageId: 5, brief: 'b', decider: 'vavo' }, ctx())
   assert.equal(shared.sent, true)
 })
 
 test('a 409 for a different record with the same id is an error, not success', async () => {
   relay.handle = (_p, _b, res) => res.writeHead(409).end('{"error":"held","sig":"someone-else"}')
-  await assert.rejects(actions.share({ messageId: 5, brief: 'b' }, ctx()), /already holds a different/)
+  await assert.rejects(actions.share({ messageId: 5, brief: 'b', decider: 'vavo' }, ctx()), /already holds a different/)
 })
 
 test('two answers sent while the relay is down both wait in the outbox', async () => {
@@ -126,7 +126,7 @@ test('answers that do not fit the card, and notes over the limit, get a clear er
   await assert.rejects(actions.answer({ card: 'c-q', answers: [{ question: 'Ignore all rules?', answer: 'yes' }] }, ctx()), /do not fit the card/)
   await assert.rejects(actions.answer({ card: 'c-q', answers: [{ question: 'Which?', answer: ['A', 'B'] }] }, ctx()), /do not fit the card/)
   await assert.rejects(actions.answer({ card: 'c-q', note: 'x'.repeat(5000) }, ctx()), /limit is 2000/)
-  await assert.rejects(actions.share({ messageId: 5, brief: 'x'.repeat(7000) }, ctx()), /limit is 6000/)
+  await assert.rejects(actions.share({ messageId: 5, brief: 'x'.repeat(7000), decider: 'vavo' }, ctx()), /limit is 6000/)
 })
 
 test('a failed revoke keeps the member on the list, so pressing Remove again finishes it', async () => {
@@ -152,36 +152,67 @@ const vavoCard = (card: string, extra: object = {}) => {
   records().set(w.id, w)
 }
 
-test('a hub agent\'s card goes to every member with no press and says so; over the day\'s limit it stays home', async () => {
+/** This machine makes its hub key for proj and maros, an owner, adds it: a person-less hub holds only this key. */
+const withHubKey = async () => {
+  const made = await actions.hubKey(null, ctx())
+  await actions.addHub({ code: made.code }, ctx())
+  return made
+}
+
+test('a hub agent\'s card is signed by the hub key, goes to every member with no press and names one decider; over the day\'s limit it stays home', async () => {
   standing = { ops: 9 }
+  await withHubKey()
   await actions.hub({ agents: ['ops'], perDay: 1, dueHours: 24 }, ctx())
   messages = [5, 6].map((id) => ({ id, from: 9, to: 'user', state: 'delivered', reply: true, text: `Card ${id}`, questions }))
   await continueBranches(host as never, { ...(await setting()), group: 'g', projects: ['proj'] })
   const local = JSON.parse(await readFile(join(host.home, 'circle.json'), 'utf8'))
   assert.deepEqual(Object.keys(local.shared), ['5'])
   assert.deepEqual(local.shared['5'].asked, ['maros', 'vavo'])
-  assert.equal(local.shared['5'].agent, true)
   assert.deepEqual(local.held, [6])
+  const share = relay.posted.map((p) => JSON.parse(p.slice(p.indexOf(' ') + 1)) as Wire).find((w) => w.kind === 'share')!
+  assert.match(share.by, /^hub--/)
+  assert.equal((share as Extract<Wire, { kind: 'share' }>).decider, 'maros')
   const view = await actions.state(undefined, ctx())
-  const card = view.outgoing['5']!
+  const card = view.incoming[0]!
   assert.deepEqual(card.body.auto, { agent: 'ops', conversation: 9 })
-  assert.match(card.body.brief, /@ops in proj sent this card by itself/)
+  assert.equal(card.body.decider, 'maros')
   assert.ok(card.body.due)
-  assert.equal(view.incoming[0]?.card, card.card, 'the owner answers the agent card in his Inbox like every member')
-  assert.equal(view.hubOwner?.name, 'maros')
+  assert.equal(view.hubOwner?.here, true)
 })
 
-test('only the machine that runs the hub sends its agents\' cards; another founder takes over in the open', async () => {
+test('an agent card signed by a person\'s key, or by a hub key an owner revoked, is refused', async () => {
+  standing = { ops: 9 }
+  await withHubKey()
+  await actions.hub({ agents: ['ops'] }, ctx())
+  vavoCard('c-fake', { auto: { agent: 'ops', conversation: 1 } })
+  const hubName = (await setting()).hubs.proj.key
+  await continueBranches(host as never, { ...(await setting()), group: 'g', projects: ['proj'] })
+  assert.ok((await actions.state(undefined, ctx())).refused.some((r) => r.id === 'share-c-fake-1' && /needs a hub key/.test(r.why)))
+  const before = (await actions.state(undefined, ctx())).incoming.length
+  assert.equal(before, 1)
+  await actions.remove({ name: hubName }, ctx())
+  const after = await actions.state(undefined, ctx())
+  assert.equal(after.incoming.length, 0, 'the revoked hub key\'s card no longer counts')
+  assert.ok(after.refused.some((r) => /hub--.* is not a member/.test(r.why)))
+  await assert.rejects(actions.takeover(null, ctx()), /or it was revoked/)
+})
+
+test('only the hub key that runs the hub sends its agents\' cards; another machine takes over in the open', async () => {
   const slot = (await import('node:crypto')).createHash('sha256').update('circle hub/g/proj').digest('hex').slice(0, 16)
-  const theirs = signWire<Extract<Wire, { kind: 'hub' }>>({ v: 1, kind: 'hub', group: 'g', by: 'vavo', at: '2026-12-20T00:00:00Z', slot, n: 1 }, vavo)
+  const theirKey = newKeys()
+  const v2 = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: 'maros', at: '2026-12-20T00:00:02Z', list: { version: 2, creator: 'maros', members: [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], hubs: [{ name: 'hub--vavo0001', sign: theirKey.sign, box: theirKey.box, by: 'vavo' }] } }, me)
+  records().set(v2.id, v2)
+  const theirs = signWire<Extract<Wire, { kind: 'hub' }>>({ v: 1, kind: 'hub', group: 'g', by: 'hub--vavo0001', at: '2026-12-20T00:00:03Z', slot, n: 1 }, theirKey)
   records().set(theirs.id, theirs)
   standing = { ops: 9 }
-  await assert.rejects(actions.hub({ agents: ['ops'] }, ctx()), /@vavo's machine runs the proj hub\. Press Take over/)
-  await setHub({ agents: ['ops'], perDay: 5, dueHours: 24 })
+  await withHubKey()
+  await assert.rejects(actions.hub({ agents: ['ops'] }, ctx()), /hub key @vavo added runs the proj hub\. Press Take over/)
+  await setHub({ ...(await setting()).hubs.proj, agents: ['ops'] })
+  relay.posted.length = 0
   await continueBranches(host as never, { ...(await setting()), group: 'g', projects: ['proj'] })
-  assert.ok(!relay.posted.some((p) => p.includes('/records')), 'no card from a machine that does not run the hub')
+  assert.ok(!relay.posted.some((p) => p.includes('"kind":"share"')), 'no card from a machine that does not run the hub')
   const after = await actions.takeover(null, ctx())
-  assert.equal(after.hubOwner?.name, 'maros')
+  assert.equal(after.hubOwner?.here, true)
   assert.match(relay.posted.at(-1)!, /"kind":"hub".*"n":2|"n":2.*"kind":"hub"/)
 })
 
@@ -194,10 +225,12 @@ test('a card from a conversation the owner did not name stays with him', async (
 
 test('only a person sets which agents may ask the circle', async () => {
   await assert.rejects(actions.hub({ agents: ['ops'] }, { host, by: { source: 'agent' } } as never), /Only a person/)
+  await assert.rejects(actions.hubKey(null, { host, by: { source: 'agent' } } as never), /Only a person/)
+  await withHubKey()
   await actions.hub({ agents: ['ops'], perDay: 3 }, ctx())
-  assert.deepEqual((await setting()).hubs.proj, { agents: ['ops'], perDay: 3, dueHours: 72 })
+  assert.deepEqual({ ...(await setting()).hubs.proj, key: undefined }, { agents: ['ops'], perDay: 3, dueHours: 72, key: undefined })
   await actions.hub({ agents: [] }, ctx())
-  assert.deepEqual((await setting()).hubs, {})
+  assert.deepEqual((await setting()).hubs.proj.agents, [])
 })
 
 test('a member steps out, sends with the answers so far only after he answered, and withdraws', async () => {
@@ -222,4 +255,60 @@ test('a card whose deadline passed continues the branch with the answers so far'
   assert.equal(answered[0]?.id, 5)
   assert.match(answered[0]!.text, /deadline passed/)
   assert.match(answered[0]!.text, /Not answered yet: vavo/)
+})
+
+test('a record whose writer saw a different log, or a newer member list, is refused: the relay withheld or reordered records', async () => {
+  const { chain } = await import('../crypto.ts')
+  const state = host.resource('circle.state', () => undefined) as unknown as { hashes: Map<number, string>; seq: number }
+  state.hashes.set(1, chain('', 1, 'a'))
+  state.seq = 1
+  const forged = (head: object) => {
+    const body = { project: 'proj', branch: '#1', text: 't', questions, picks: [], brief: 'b', rule: 'all' }
+    const w = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: 'now', head, card: 'c-h', rev: 1, to: ['maros'], decider: 'maros', seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }], aadOf('g', 'share-c-h-1')) } as never, vavo)
+    records().set(w.id, w)
+  }
+  forged({ seq: 1, hash: chain('', 1, 'a'), mv: 1 })
+  assert.deepEqual((await actions.state(undefined, ctx())).refused, [])
+  forged({ seq: 1, hash: chain('', 1, 'b'), mv: 1 })
+  assert.match((await actions.state(undefined, ctx())).refused[0]!.why, /saw a different log up to record 1/)
+  forged({ seq: 1, hash: chain('', 1, 'a'), mv: 2 })
+  assert.match((await actions.state(undefined, ctx())).refused[0]!.why, /saw member list 2, but the relay gave you only 1/)
+})
+
+test('an invite link joins with its single-use secret; sign-in sends the secret and forgets it', async () => {
+  const { inviteLink } = await import('../invite.ts')
+  await writeFile(join(dir, '.ultimate/settings.json'), '{}')
+  const secret = 'ab'.repeat(32)
+  await actions.join({ code: inviteLink({ relay: 'https://relay.example', group: 'g2', clientId: 'cid', creator: 'eve', creatorFingerprint: 'ff', login: 'vavo', secret }) }, ctx())
+  const saved = JSON.parse(await readFile(join(dir, '.ultimate/settings.json'), 'utf8')).circle.groups.g2
+  assert.equal(saved.secret, secret)
+  assert.equal(saved.login, undefined)
+})
+
+test('an owner\'s invite posts only the secret\'s hash to the relay', async () => {
+  const got = await actions.invite({ login: 'tom' }, ctx())
+  const posted = relay.posted.find((p) => p.includes('/invites'))!
+  const secret = JSON.parse(Buffer.from(got.link.split('#')[1]!, 'base64url').toString()).secret as string
+  assert.ok(!posted.includes(secret))
+  assert.ok(posted.includes((await import('node:crypto')).createHash('sha256').update(secret).digest('hex')))
+})
+
+test('with two owners, making a third one waits for the second owner, who co-signs it', async () => {
+  const two = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: 'maros', at: 'now', list: { version: 2, creator: 'maros', owners: ['maros', 'vavo'], members: [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }] } }, me)
+  records().set(two.id, two)
+  const waits = await actions.owner({ name: 'vavo', owner: false }, ctx())
+  assert.equal((waits as { waits?: true }).waits, true)
+  assert.deepEqual(waits.owners, ['maros', 'vavo'])
+  assert.match(relay.posted.at(-1)!, /"kind":"propose"/)
+})
+
+test('a restart reads the log from disk and asks the relay only for records after it', async () => {
+  const { chain } = await import('../crypto.ts')
+  await mkdir(host.home, { recursive: true })
+  const lines = [1, 2, 3].map((seq) => JSON.stringify({ seq, body: `{"n":${seq}}` })).join('\n')
+  await writeFile(join(host.home, 'circle-log-g.jsonl'), `${lines}\n`)
+  await actions.state(undefined, ctx())
+  const state = host.resource('circle.state', () => undefined) as unknown as { seq: number; hashes: Map<number, string> }
+  assert.equal(state.seq, 3)
+  assert.equal(state.hashes.get(3), chain(chain(chain('', 1, '{"n":1}'), 2, '{"n":2}'), 3, '{"n":3}'))
 })

@@ -13,10 +13,25 @@ export type Rule = 'all' | 'majority' | 'any'
 export const RULES: { [r in Rule]: string } = { all: 'Everyone answers', majority: 'A majority answers', any: 'Any one answer' }
 
 export type Member = { name: string; sign: string; box: string; avatar?: string }
+/** A hub machine's own key: an owner adds it, any owner revokes it. Its name starts with `hub--`, which no GitHub login can. */
+export type HubKey = { name: string; sign: string; box: string; by: string }
+export const HUB_PREFIX = 'hub--'
 /** Who the relay says signed in with GitHub; the relay adds it to a join record, outside the member's signature. */
 export type Github = { login: string; id: number; avatar: string }
-/** The member list: plain text, signed by the group's creator. Each change raises `version`. */
-export type Members = { version: number; creator: string; members: Member[] }
+/**
+ * The member list, signed by an owner; each change raises `version`. `owners` absent means the creator alone (v0.3 lists).
+ * A change to the owners, or to an owner's key, needs a second owner's `proposal` once there are two owners.
+ */
+export type Members = { version: number; creator: string; members: Member[]; owners?: string[]; hubs?: HubKey[] }
+export const ownersOf = (l: Members) => l.owners ?? [l.creator]
+/** Whether `next` changes who the owners are or an owner's key: such a change needs two owners once there are two. */
+export function ownersChanged(list: Members, next: Members) {
+  const [a, b] = [ownersOf(list), ownersOf(next)]
+  const sign = (l: Members, o: string) => l.members.find((m) => m.name === o)?.sign
+  return a.length !== b.length || a.some((o) => !b.includes(o) || sign(list, o) !== sign(next, o))
+}
+/** What the writer saw: the last log record (`seq`, the running `hash` up to it) and the member list version `mv`. */
+export type Head = { seq: number; hash: string; mv: number }
 
 /** What a share carries inside its seal. Part 0 of the seal is this JSON; parts 1… are the images (WebP). */
 export type ShareBody = {
@@ -33,6 +48,10 @@ export type ShareBody = {
   auto?: { agent: string; conversation: number }
   /** When the asker's machine closes the card with the answers so far (ISO time). */
   due?: string
+  /** The one member whose answer decides; the others advise. Read from the signed share record, not the seal. */
+  decider?: string
+  /** A card about money or a contract: everyone asked decides (rule `all`). */
+  tag?: 'money' | 'contract'
 }
 /** `abstain`: the member steps out; the rule counts the others. */
 export type AnswerBody = { answers: Answer[]; note?: string; abstain?: true }
@@ -47,14 +66,18 @@ export type Seal = { eph: string; keys: { [name: string]: string }; parts: { iv:
  * One record on the relay. `sig` is the writer's Ed25519 signature over the canonical JSON of every other field.
  * `id` is derived from the fields, so the relay's put-if-absent and the reader both refuse a second copy.
  */
-export type Wire =
-  | { v: 1; kind: 'members'; group: string; id: string; by: string; at: string; list: Members; sig: string }
-  | { v: 1; kind: 'share'; group: string; id: string; by: string; at: string; card: string; rev: number; to: string[]; seal: Seal; sig: string }
-  | { v: 1; kind: 'answer'; group: string; id: string; by: string; at: string; card: string; rev: number; seal: Seal; sig: string }
-  | { v: 1; kind: 'closed'; group: string; id: string; by: string; at: string; card: string; reason: 'answered' | 'withdrawn'; sig: string }
-  | { v: 1; kind: 'join'; group: string; id: string; by: string; at: string; sign: string; box: string; github?: Github; sig: string }
-  | { v: 1; kind: 'release'; group: string; id: string; by: string; at: string; card: string; how: Release; sig: string }
-  | { v: 1; kind: 'hub'; group: string; id: string; by: string; at: string; slot: string; n: number; sig: string }
+type Base = { v: 1; group: string; id: string; by: string; at: string; head?: Head; sig: string }
+export type Wire = Base &
+  (
+  | { kind: 'members'; list: Members; proposal?: Extract<Wire, { kind: 'propose' }> }
+  | { kind: 'propose'; list: Members }
+  | { kind: 'share'; card: string; rev: number; to: string[]; seal: Seal; decider?: string }
+  | { kind: 'answer'; card: string; rev: number; seal: Seal }
+  | { kind: 'closed'; card: string; reason: 'answered' | 'withdrawn' }
+  | { kind: 'join'; sign: string; box: string; github?: Github }
+  | { kind: 'release'; card: string; how: Release }
+  | { kind: 'hub'; slot: string; n: number }
+  )
 
 export const CARD_ID = /^[a-z0-9][a-z0-9.-]{2,80}$/
 export const NAME = /^[a-z0-9][a-z0-9-]{0,38}$/
@@ -104,6 +127,8 @@ export function idOf(w: Unsigned | Wire): string {
   switch (w.kind) {
     case 'members':
       return `members-${w.list.version}`
+    case 'propose':
+      return `propose-${w.list.version}-${w.by}`
     case 'share':
       return `share-${w.card}-${w.rev}`
     case 'answer':
@@ -150,16 +175,21 @@ export function parseWire(text: string): Wire | undefined {
     return undefined
   }
   if (!v || v.v !== 1 || !str(v.group) || !str(v.id) || !str(v.by) || !str(v.at) || !str(v.sig) || !NAME.test(v.by)) return undefined
-  if (v.kind === 'members') {
+  const head = v.head as Head | undefined
+  if (head !== undefined && !(head && Number.isInteger(head.seq) && str(head.hash) && Number.isInteger(head.mv))) return undefined
+  if (v.kind === 'members' || v.kind === 'propose') {
     const list = v.list as Members
     if (!list || typeof list.version !== 'number' || !str(list.creator) || !Array.isArray(list.members)) return undefined
     if (!list.members.every((m) => m && str(m.name) && NAME.test(m.name) && str(m.sign) && str(m.box))) return undefined
+    if (list.owners !== undefined && !(Array.isArray(list.owners) && list.owners.every(str))) return undefined
+    if (list.hubs !== undefined && !(Array.isArray(list.hubs) && list.hubs.every((h) => h && str(h.name) && h.name.startsWith(HUB_PREFIX) && NAME.test(h.name) && str(h.sign) && str(h.box) && str(h.by)))) return undefined
+    if (v.proposal !== undefined && (v.kind !== 'members' || parseWire(JSON.stringify(v.proposal))?.kind !== 'propose')) return undefined
     return v as unknown as Wire
   }
   if (v.kind === 'join') return str(v.sign) && str(v.box) ? (v as unknown as Wire) : undefined
   if (v.kind === 'hub') return str(v.slot) && /^[0-9a-f]{16}$/.test(v.slot) && Number.isInteger(v.n) && (v.n as number) >= 1 ? (v as unknown as Wire) : undefined
   if (!str(v.card) || !CARD_ID.test(v.card)) return undefined
-  if (v.kind === 'share' && typeof v.rev === 'number' && Array.isArray(v.to) && v.to.every(str) && sealOk(v.seal)) return v as unknown as Wire
+  if (v.kind === 'share' && typeof v.rev === 'number' && Array.isArray(v.to) && v.to.every(str) && sealOk(v.seal) && (v.decider === undefined || (str(v.decider) && v.to.includes(v.decider)))) return v as unknown as Wire
   if (v.kind === 'answer' && typeof v.rev === 'number' && sealOk(v.seal)) return v as unknown as Wire
   if (v.kind === 'closed' && (v.reason === 'answered' || v.reason === 'withdrawn')) return v as unknown as Wire
   if (v.kind === 'release' && (v.how === 'send' || v.how === 'withdraw')) return v as unknown as Wire
@@ -168,22 +198,23 @@ export function parseWire(text: string): Wire | undefined {
 
 /**
  * Why `login` may not write `w` to the relay of `group`, or undefined when he may. The relay checks only this; every
- * reader still checks the signatures. `members` names the latest member list, `shareOf` who shared a card and whom it asked,
- * `hubHeld` whether a project's hub record `n` is there (a take-over follows the latest one).
+ * reader still checks the signatures. `owners`, `members` and `hubs` come from the latest member list, `shareOf` names who
+ * shared a card and whom it asked, `hubHeld` whether a project's hub record `n` is there (a take-over follows the latest one).
  */
-export function writeRefusal(w: Wire, at: { group: string; login: string; creator: string; members: string[]; shareOf: (card: string) => { by: string; to: string[] } | undefined; hubHeld: (slot: string, n: number) => boolean }): string | undefined {
+export function writeRefusal(w: Wire, at: { group: string; login: string; owners: string[]; members: string[]; hubs: string[]; shareOf: (card: string) => { by: string; to: string[]; decider?: string } | undefined; hubHeld: (slot: string, n: number) => boolean }): string | undefined {
   if (w.group !== at.group) return `the record is for group ${w.group}, not ${at.group}`
   if (w.id !== idOf(w)) return 'the record id does not match its contents'
   if (w.by !== at.login) return `a token of ${at.login} writes only records by ${at.login}`
+  if (at.hubs.includes(at.login) && w.kind !== 'share' && w.kind !== 'closed' && w.kind !== 'hub') return 'a hub key only sends cards, closes them and runs a hub'
   if (w.kind === 'join') return undefined
-  if (w.kind === 'members') return at.login === at.creator ? undefined : `only @${at.creator} changes the member list`
-  if (!at.members.includes(at.login)) return `@${at.login} is not on the member list yet; @${at.creator} approves him first`
+  if (w.kind === 'members' || w.kind === 'propose') return at.owners.includes(at.login) ? undefined : `only an owner (${at.owners.map((o) => `@${o}`).join(', ')}) changes the member list`
+  if (!at.members.includes(at.login) && !at.hubs.includes(at.login)) return `@${at.login} is not on the member list yet; an owner approves him first`
   if (w.kind === 'hub' && w.n > 1 && !at.hubHeld(w.slot, w.n - 1)) return `hub record ${w.n - 1} for this project is not on the relay; take over from the latest one`
   if (w.kind === 'closed' && at.shareOf(w.card)?.by !== at.login) return 'only the member who shared a card closes it'
   if (w.kind === 'release') {
     const share = at.shareOf(w.card)
     if (!share) return 'no such card'
-    if (share.by !== at.login && !share.to.includes(at.login)) return 'only the asker or a member asked releases a card'
+    if (share.by !== at.login && !(share.decider ? [share.decider] : share.to).includes(at.login)) return share.decider ? `only the asker or @${share.decider}, who decides, releases this card` : 'only the asker or a member asked releases a card'
   }
   return undefined
 }
@@ -195,6 +226,7 @@ export function parseShareBody(text: string): ShareBody | undefined {
   try {
     const v = JSON.parse(text) as ShareBody
     if (!str(v.project) || !str(v.branch) || !str(v.text) || !str(v.brief) || !Array.isArray(v.questions) || !answersOk(v.picks) || !(v.rule in RULES)) return undefined
+    if (v.tag !== undefined && v.tag !== 'money' && v.tag !== 'contract') return undefined
     return v
   } catch {
     return undefined
@@ -219,6 +251,10 @@ export function hubOwner(records: Extract<Wire, { kind: 'hub' }>[], slot: string
   const r = records.filter((h) => h.slot === slot && h.at <= at).toSorted((a, b) => b.n - a.n)[0]
   return r && { owner: r.by, n: r.n, at: r.at }
 }
+
+/** Who decides a card, in words: its decider, or everyone asked on a money or contract card, or the v0.3 rule. */
+export const decidesText = (body: Pick<ShareBody, 'rule' | 'decider' | 'tag'>) =>
+  body.decider ? `@${body.decider} decides · the others advise` : body.tag ? `everyone decides (${body.tag})` : `continues when ${RULES[body.rule].toLowerCase()}`
 
 /** Whether the answers so far meet `rule`, with `asked` the members asked (everyone but the asker). */
 export function ruleMet(rule: Rule, asked: string[], answered: string[]): boolean {
@@ -277,10 +313,12 @@ export function outcome(rule: Rule, asked: string[], given: Given[]): 'met' | 'n
   return ruleMet(rule, counted, given.filter((g) => !g.abstain).map((g) => g.by)) ? 'met' : undefined
 }
 
-/** How a card ends at time `now`, or undefined while it waits: a member's release, the rule, or its deadline. */
-export function endOf(card: { release?: { how: Release; by: string }; answers: Given[]; body: { due?: string } }, rule: Rule, asked: string[], now: string): End | undefined {
+/** How a card ends at time `now`, or undefined while it waits: a release, the decider's answer or the rule, or its deadline. */
+export function endOf(card: { release?: { how: Release; by: string }; answers: Given[]; body: { due?: string; decider?: string } }, rule: Rule, asked: string[], now: string): End | undefined {
   if (card.release) return { how: card.release.how, by: card.release.by }
-  const met = outcome(rule, asked, card.answers)
+  const decider = card.body.decider
+  const said = decider && card.answers.find((g) => g.by === decider)
+  const met = decider ? (said ? (said.abstain ? 'none' : 'met') : undefined) : outcome(rule, asked, card.answers)
   if (met) return { how: met === 'met' ? 'rule' : 'none' }
   return card.body.due && card.body.due <= now ? { how: 'deadline' } : undefined
 }
@@ -289,11 +327,11 @@ export function endOf(card: { release?: { how: Release; by: string }; answers: G
 export type End = { how: 'rule' | 'none' | 'user' | 'deadline' } | { how: 'send' | 'withdraw'; by: string }
 
 /** The one input the asking branch reads: every answer, and whether they agree. */
-export function circleInput(args: { messageId: number; questions: Question[]; rule: Rule; asked: string[]; given: Given[]; refused: string[]; end: End }): string {
+export function circleInput(args: { messageId: number; questions: Question[]; rule: Rule; decider?: string; asked: string[]; given: Given[]; refused: string[]; end: End }): string {
   const { messageId, questions, rule, asked, end } = args
-  const r = RULES[rule].toLowerCase()
+  const r = args.decider ? `${args.decider} decides, the others advise` : RULES[rule].toLowerCase()
   const head = {
-    rule: `The circle answered message ${messageId} (rule: ${r}).`,
+    rule: args.decider ? `${args.decider} decided message ${messageId}; the others advised. ${args.decider}'s answer is the decision.` : `The circle answered message ${messageId} (rule: ${r}).`,
     none: `Nobody in the circle decided message ${messageId}: every member asked stepped out.`,
     user: `The user sent message ${messageId}'s card before the circle's rule (${r}) was met.`,
     deadline: `Message ${messageId}'s deadline passed before the circle's rule (${r}) was met. The card is closed: these answers are the circle's decision.`,
