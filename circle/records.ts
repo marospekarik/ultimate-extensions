@@ -111,6 +111,60 @@ export function parseDecisionBody(text: string): DecisionBody | undefined {
   if (v.imported !== undefined && !(Array.isArray(v.imported) && v.imported.length <= 200 && v.imported.every((i) => i && line(i.path) && /^[\w./-]+\.md$/.test(i.path) && !i.path.split('/').includes('..') && line(i.title) && typeof i.text === 'string' && i.text.length <= BRIEF_MAX && names(i.approved) && names(i.awaiting) && typeof i.at === 'string' && /^\d{4}-\d{2}-\d{2}T00:00:00Z$/.test(i.at)))) return undefined
   return v
 }
+/**
+ * What one project of one member shares with the team, sealed for every member: only the parts his share switches allow.
+ * `items` and `goal` are titles, off by default because they can name clients. Absent parts are switched off.
+ */
+/** `ref`: the writer's own message or conversation id, so his own brief links to it; it means nothing to the others. */
+export type StatusItem = { at: string; title?: string; ref?: number }
+/** `n` counts all of them; `items` shows at most `STATUS_ITEMS`, each with its time and, when titles are on, its title. */
+export type StatusPart = { n: number; items: StatusItem[] }
+export type StatusBody = { project: string; waits?: StatusPart; landed?: StatusPart; decided?: StatusPart; goal?: string }
+/** Per project: `on` publishes at all; the others pick what the status carries. */
+export type Share = { on: boolean; waits: boolean; landed: boolean; decided: boolean; titles: boolean; goal: boolean }
+export const SHARE_DEFAULT: Share = { on: false, waits: true, landed: true, decided: true, titles: false, goal: false }
+export const STATUS_ITEMS = 5
+export const STATUS_DAYS = 7
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
+const partOk = (v: unknown) => {
+  const p = v as StatusPart | undefined
+  if (p === undefined) return true
+  if (!p || typeof p !== 'object' || Object.keys(p).some((k) => k !== 'n' && k !== 'items') || !Number.isInteger(p.n) || p.n < 0 || p.n > 10_000 || !Array.isArray(p.items) || p.items.length > STATUS_ITEMS) return false
+  return p.items.every((i) => i && typeof i === 'object' && Object.keys(i).every((k) => k === 'at' || k === 'title' || k === 'ref') && typeof i.at === 'string' && ISO.test(i.at) && (i.title === undefined || line(i.title, 140)) && (i.ref === undefined || (Number.isSafeInteger(i.ref) && i.ref > 0)))
+}
+/** A sealed status body, or undefined when a field is unknown, missing or too long: a status carries only these short fields. */
+export function parseStatusBody(text: string): StatusBody | undefined {
+  let v: { [k: string]: unknown }
+  try {
+    v = JSON.parse(text) as typeof v
+  } catch {
+    return undefined
+  }
+  if (!v || typeof v !== 'object' || !line(v.project, 100)) return undefined
+  if (Object.keys(v).some((k) => !['project', 'waits', 'landed', 'decided', 'goal'].includes(k))) return undefined
+  return partOk(v.waits) && partOk(v.landed) && partOk(v.decided) && (v.goal === undefined || line(v.goal, 140)) ? (v as unknown as StatusBody) : undefined
+}
+
+/** One row of the team brief; `open` is a path on the project `project` names (absent: the project that answered). */
+export type TeamRow = { person: string; project: string; kind: 'card' | 'waits' | 'landed' | 'decided'; title?: string; n?: number; at: string; open: { project?: string; path: string } }
+/**
+ * The team brief of one circle, from the log and every member's verified status: what waits on me, on whom, what
+ * landed and what was decided in the last `STATUS_DAYS` days. `sharing` lists each member's shared projects; `silent`
+ * the members who share none.
+ */
+export type Team = {
+  group: string
+  me: string
+  at: string
+  people: { name: string; avatar?: string }[]
+  waitsOnMe: TeamRow[]
+  waitsOnOthers: { person: string; oldest: string; rows: TeamRow[] }[]
+  landed: TeamRow[]
+  decided: TeamRow[]
+  sharing: { person: string; project: string; at: string; goal?: string; quiet: boolean }[]
+  silent: string[]
+}
+
 /** A refused person-only action that waits for the passkey: this prefix, then the JSON of `PasskeyNeed`. */
 export const PASSKEY_NEED = 'circle-passkey:'
 export type PasskeyNeed = { ticket: string; challenge: string; ids: { id: string; rp: string }[] }
@@ -133,6 +187,7 @@ export type Wire = Base &
   | { kind: 'revoke'; device: string }
   | { kind: 'vault'; box: { iv: string; ct: string }; rk: string }
   | { kind: 'decision'; ref: string; n: number; seal: Seal }
+  | { kind: 'status'; slot: string; seal?: Seal }
   )
 
 export const CARD_ID = /^[a-z0-9][a-z0-9.-]{2,80}$/
@@ -203,6 +258,8 @@ export function idOf(w: Unsigned | Wire): string {
       return `vault-${w.by}-${w.rk.slice(0, 16).toLowerCase().replace(/[^a-z0-9]/g, '0')}`
     case 'decision':
       return `decision-${w.ref}-${w.n}`
+    case 'status':
+      return `status-${w.by}-${w.slot}`
     case 'join':
       return `join-${w.by}-${w.sign.slice(0, 16).toLowerCase().replace(/[^a-z0-9]/g, '0')}`
   }
@@ -254,6 +311,7 @@ export function parseWire(text: string): Wire | undefined {
   if (v.kind === 'revoke') return str(v.device) && DEVICE.test(v.device) ? (v as unknown as Wire) : undefined
   if (v.kind === 'vault') return str(v.rk) && /^[A-Za-z0-9_-]{43}$/.test(v.rk) && !!v.box && str((v.box as Seal['parts'][number]).iv) && str((v.box as Seal['parts'][number]).ct) ? (v as unknown as Wire) : undefined
   if (v.kind === 'decision') return str(v.ref) && CARD_ID.test(v.ref) && Number.isInteger(v.n) && (v.n as number) >= 1 && sealOk(v.seal) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'status') return str(v.slot) && /^[0-9a-f]{16}$/.test(v.slot) && (v.seal === undefined || sealOk(v.seal)) ? (v as unknown as Wire) : undefined
   if (v.kind === 'members' || v.kind === 'propose') {
     const list = v.list as Members
     if (!list || typeof list.version !== 'number' || !str(list.creator) || !Array.isArray(list.members)) return undefined
@@ -286,6 +344,7 @@ export function writeRefusal(w: Wire, at: { group: string; login: string; owners
   if (w.kind === 'hub' && !at.hubs.includes(at.login)) return 'only a hub key runs a hub'
   if (at.hubs.includes(at.login) && w.kind !== 'share' && w.kind !== 'closed' && w.kind !== 'hub') return 'a hub key only sends cards, closes them and runs a hub'
   if (w.kind === 'join') return undefined
+  if (w.kind === 'status') return at.members.includes(at.login) ? undefined : 'only a member publishes a status'
   if (w.kind === 'members' || w.kind === 'propose') return at.owners.includes(at.login) ? undefined : `only an owner (${at.owners.map((o) => `@${o}`).join(', ')}) changes the member list`
   if (!at.members.includes(at.login) && !at.hubs.includes(at.login)) return `@${at.login} is not on the member list yet; an owner approves him first`
   if (w.kind === 'hub' && w.n > 1 && !at.hubHeld(w.slot, w.n - 1)) return `hub record ${w.n - 1} for this project is not on the relay; take over from the latest one`

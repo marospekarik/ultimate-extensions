@@ -14,6 +14,7 @@ import { updateJson, writeTextAtomically } from '@/../../lib/json-file.ts'
 import { isMissing } from '@/../../lib/errors.shared.ts'
 import { acquireLock } from '@/../../lib/lock.ts'
 import { CircleChanged } from './refs.ts'
+import { CircleApi } from './api.ts'
 import { hubCode, inviteCode, inviteLink, parseHubCode, parseInvite } from './invite.ts'
 import { Messages, MessagesApi } from '@/../../extensions/messages/api.ts'
 import type { Message } from '@/../../extensions/messages/api.ts'
@@ -21,7 +22,10 @@ import { ConversationsApi } from '@/../../extensions/conversations/api.ts'
 import { Standing as StandingAgents } from '@/../../extensions/subagents/api.ts'
 import { aadOf, assertionRefusal, chain, challengeOf, deviceAuth, fingerprint, fromCode, lockWithCode, memberChain, newKeys, open, openWithCode, recoveryCode, seal, signatureOk, signerOf, signWire, withId, words } from './crypto.ts'
 import type { DeviceAuth, Keys } from './crypto.ts'
-import { parseDecisionBody } from './records.ts'
+import { parseDecisionBody, parseStatusBody, SHARE_DEFAULT, STATUS_DAYS, STATUS_ITEMS } from './records.ts'
+import type { Share, StatusBody, StatusItem, StatusPart, Team, TeamRow } from './records.ts'
+import { SubmissionLanded } from '@/../../extensions/workspaces/api.ts'
+import { UserInputEvent } from '@/../../shared/events.ts'
 import { answersWrong, BRIEF_MAX, CARD_ID, HUB_PREFIX, NAME, ownersChanged, ownersOf, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, hubOwner, idOf, canonical, limited, NOTE_MAX, PASSKEY_KINDS, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
 import { PASSKEY_NEED } from './records.ts'
 import type { PasskeyNeed } from './records.ts'
@@ -56,6 +60,12 @@ type Setting = {
   recover?: boolean
   /** Per project: the standing agents whose cards go to the circle with no press, how many a day, and their deadline. */
   hubs: { [project: string]: Hub }
+  /** Per project: what its status shares with the team; absent means nothing. */
+  share: { [project: string]: Share }
+}
+const shareArg = (v: unknown): Share | undefined => {
+  const s = v as Share | undefined
+  return s && typeof s === 'object' && (Object.keys(SHARE_DEFAULT) as (keyof Share)[]).every((k) => typeof s[k] === 'boolean') ? Object.fromEntries(Object.keys(SHARE_DEFAULT).map((k) => [k, s[k as keyof Share]])) as Share : undefined
 }
 /** `decider`: the member whose answer decides the hub's cards (absent: the first owner). `key`: this project's hub key. */
 export type Hub = { agents: string[]; perDay: number; dueHours: number; decider?: string; key?: string }
@@ -92,6 +102,7 @@ async function settingOf(host: ExtensionHost): Promise<Setting | undefined> {
     ...(str(raw.secret) ? { secret: str(raw.secret) } : {}),
     ...(raw.recover === true ? { recover: true } : {}),
     hubs: (raw.hubs && typeof raw.hubs === 'object' ? raw.hubs : {}) as Setting['hubs'],
+    share: (raw.share && typeof raw.share === 'object' ? raw.share : {}) as Setting['share'],
   }
 }
 /** GitHub, or a fake one on this machine that a test names in settings (never in an invite code). */
@@ -173,7 +184,8 @@ const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 /** `auto`: the branch got the circle's answers already. `agent`: a hub agent's card that went with no press. */
 type Shared = { card: string; at: string; rule: Rule; asked: string[]; auto?: true; closed?: true; agent?: true }
 /** `held`: agent cards over the day's limit, by message id, that stay with the owner only. */
-type Local = { shared: { [messageId: string]: Shared }; pending: Wire[]; held: number[] }
+/** `status`: the hash of the last status body this project published, and when. */
+type Local = { shared: { [messageId: string]: Shared }; pending: Wire[]; held: number[]; status?: { hash: string; at: number } }
 
 const localFile = (host: ExtensionHost) => join(host.home, 'circle.json')
 async function readLocalAt(path: string): Promise<Local> {
@@ -181,7 +193,7 @@ async function readLocalAt(path: string): Promise<Local> {
   if (text === undefined) return { shared: {}, pending: [], held: [] }
   try {
     const read = JSON.parse(text) as Partial<Local>
-    return { shared: read.shared ?? {}, pending: read.pending ?? [], held: read.held ?? [] }
+    return { shared: read.shared ?? {}, pending: read.pending ?? [], held: read.held ?? [], ...(read.status ? { status: read.status } : {}) }
   } catch {
     throw new Error(`${path} is damaged: it holds the circle's outbox. Restore it, or move it away to start with an empty outbox`)
   }
@@ -274,8 +286,22 @@ type State = {
   code?: string
   device?: { code: string; url: string }
   signingIn?: AbortController
+  /** Each member's latest status per project (`by/slot`), as the relay pushed it; checked when read. */
+  statuses: Map<string, Extract<Wire, { kind: 'status' }>>
 }
-const stateOf = (host: ExtensionHost) => host.resource<State>('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve(), tickets: new Map() }))
+const stateOf = (host: ExtensionHost) => host.resource<State>('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve(), tickets: new Map(), statuses: new Map() }))
+
+/** A status the relay pushed: the latest per member and project replaces the one before; one with no seal means he stopped sharing. */
+function takeStatus(state: State, group: string, body: string) {
+  const w = parseWire(body)
+  if (w?.kind !== 'status' || w.group !== group || w.id !== idOf(w)) return false
+  const key = `${w.by}/${w.slot}`
+  const had = state.statuses.get(key)
+  if (had && had.at > w.at) return false
+  if (w.seal) state.statuses.set(key, w)
+  else state.statuses.delete(key)
+  return true
+}
 
 /** One log line received from the relay: kept in order, hashed into the running log hash, and appended to disk. */
 function take(state: State, seq: number, body: string) {
@@ -290,7 +316,7 @@ const logFile = (host: ExtensionHost, group: string) => join(host.home, `circle-
 /** The log this project received before, so a restart catches up from its last seq, not from the start. */
 function loadLog(host: ExtensionHost, group: string) {
   const state = stateOf(host)
-  if (state.group !== group) Object.assign(state, { group, records: new Map(), seq: 0, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, loaded: undefined })
+  if (state.group !== group) Object.assign(state, { group, records: new Map(), seq: 0, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, loaded: undefined, statuses: new Map() })
   state.loaded ??= readSecret(logFile(host, group)).then((text) => {
     for (const line of (text ?? '').split('\n').filter(Boolean)) {
       const { seq, body } = JSON.parse(line) as { seq: number; body: string }
@@ -445,6 +471,163 @@ function derive(state: State, setting: Joined, keys: Keys) {
 }
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+
+// ---------- status records and the team brief ----------
+
+const STATUS_HOUR = 60 * 60_000
+const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')
+const statusSlot = (group: string, project: string) => createHash('sha256').update(`circle status/${group}/${project}`).digest('hex').slice(0, 16)
+const oneLine = (text: string) => (t => (t.length > 140 ? `${t.slice(0, 139)}…` : t))(text.split('\n').find((l) => l.trim())?.trim() ?? '')
+const shareOf = (setting: Setting, project: string): Share => ({ ...SHARE_DEFAULT, ...setting.share[project] })
+
+/**
+ * What this project's status would carry now under `share`, built only from fields the switches allow: counts and
+ * times always, titles and the goal line only when switched on. Undefined while the project shares nothing.
+ */
+export async function statusBody(host: ExtensionHost, share: Share): Promise<StatusBody | undefined> {
+  if (!share.on) return undefined
+  const since = Date.now() - STATUS_DAYS * 86_400_000
+  const part = (all: (StatusItem & { title: string })[]): StatusPart => ({
+    n: all.length,
+    items: all.toSorted((a, b) => b.at.localeCompare(a.at)).slice(0, STATUS_ITEMS).map(({ title, ...i }) => ({ ...i, ...(share.titles && title ? { title } : {}) })),
+  })
+  const body: StatusBody = { project: projectName(host) }
+  if (share.waits) {
+    const withCircle = new Set(Object.keys((await readLocal(host)).shared).map(Number))
+    const log = await host.harness().snapshot(Messages, ROOT_CONVERSATION_ID, context)
+    const open = (await host.need(MessagesApi).openQuestions(context)).filter((q) => !withCircle.has(q.message))
+    body.waits = part(open.map((q) => ({ at: iso(q.at), ref: q.message, title: oneLine(log?.messages.find((m) => m.id === q.message)?.text ?? q.text) })))
+  }
+  if (share.landed) {
+    const landed = await host.eventLog.recent({ events: [SubmissionLanded], limit: 100 })
+    body.landed = part(landed.filter((e) => Date.parse(e.at) >= since).map((e) => ({ at: iso(Date.parse(e.at)), ref: e.data.conversationId, title: oneLine(e.data.title) })))
+  }
+  if (share.decided) {
+    const answers = (await host.eventLog.recent({ events: [UserInputEvent], limit: 200 })).filter((e) => e.data.kind === 'answer' && e.data.message !== undefined && Date.parse(e.at) >= since)
+    const log = answers.length ? await host.harness().snapshot(Messages, ROOT_CONVERSATION_ID, context) : undefined
+    const shared = new Set(Object.keys((await readLocal(host)).shared).map(Number))
+    const asked = answers.flatMap((e) => {
+      const re = log?.messages.find((m) => m.id === e.data.message)?.re
+      const question = re === undefined || shared.has(re) ? undefined : log?.messages.find((m) => m.id === re)
+      return question ? [{ at: iso(Date.parse(e.at)), ref: e.data.conversation, title: oneLine(question.text) }] : []
+    })
+    body.decided = part(asked)
+  }
+  if (share.goal) {
+    const doc = host.doc('goal')
+    const goals = doc ? ((await host.harness().snapshot(doc, ROOT_CONVERSATION_ID, context)) as { goals?: { text: string; ended?: unknown }[] } | undefined) : undefined
+    const goal = goals?.goals?.findLast((g) => !g.ended)
+    if (goal) body.goal = oneLine(goal.text)
+  }
+  return body
+}
+
+/**
+ * Publishes this project's status when it changed, at most once an hour, sealed for every member and signed by this
+ * device. `retract`, or sharing off, sends one empty record at once: the relay drops the last status, and a new one
+ * follows when the hour is up. No model call, no record when nothing changed.
+ */
+async function publishStatus(host: ExtensionHost, retract = false) {
+  const setting = await settingOf(host)
+  const project = projectName(host)
+  if (!setting || !joined(setting) || isHub(setting.me) || !setting.projects.includes(project)) return
+  const { token, keys } = await secretsOf(host, setting.group, setting.me)
+  if (!token || !keys?.device) return
+  const local = await readLocal(host)
+  const fresh = await statusBody(host, shareOf(setting, project))
+  const body = retract ? undefined : fresh
+  if (!body && !local.status?.hash) return
+  const hash = body ? sha(canonical(body)) : ''
+  if (local.status?.hash === hash || (body && local.status && Date.now() - local.status.at < STATUS_HOUR)) return
+  const { list } = derive(stateOf(host), setting, keys)
+  if (!list) return
+  const slot = statusSlot(setting.group, project)
+  const id = `status-${setting.me}-${slot}`
+  const sealed = body && seal([Buffer.from(JSON.stringify(body))], readersOf(list, list.members.map((m) => m.name)), aadOf(setting.group, id))
+  const w = await mine<Extract<Wire, { kind: 'status' }>>(host, setting, keys, { kind: 'status', slot, ...(sealed ? { seal: sealed } : {}) })
+  if (!(await post(setting, token, w))) return
+  takeStatus(stateOf(host), setting.group, JSON.stringify(w))
+  await updateLocal(host, (l) => {
+    l.status = { hash, at: body ? Date.now() : (l.status?.at ?? 0) }
+  })
+  await changed(host, setting.group)
+}
+
+/** Each member's verified, opened status: signed by a certified device of a member on the list, recent, and well formed. */
+function statusesOf(state: State, setting: Joined, keys: Keys, list: Members, auth: ReturnType<typeof deviceAuth>) {
+  const since = iso(Date.now() - STATUS_DAYS * 86_400_000)
+  const soon = iso(Date.now() + 10 * 60_000)
+  return [...state.statuses.values()].flatMap((w) => {
+    const member = list.members.find((m) => m.name === w.by)
+    if (!member || !w.seal || w.at < since || w.at > soon || auth.refusal(w, member.sign)) return []
+    try {
+      const body = parseStatusBody(open(w.seal, setting.me, keys, aadOf(setting.group, w.id))[0]!.toString('utf8'))
+      return body && w.slot === statusSlot(setting.group, body.project) ? [{ by: w.by, at: w.at, body }] : []
+    } catch {
+      return []
+    }
+  })
+}
+
+/**
+ * The team brief: cards that wait on me, what waits on each other member (his open cards and the open questions his
+ * status shares), what landed and what was decided. Each row opens its card on this machine, or the member's status.
+ */
+async function team(host: ExtensionHost): Promise<Team | undefined> {
+  const setting = await settingOf(host)
+  if (!setting || !joined(setting)) return undefined
+  const { keys } = await secretsOf(host, setting.group, setting.me)
+  if (!keys) return undefined
+  await loadLog(host, setting.group)
+  const state = stateOf(host)
+  const { list, cards, auth, decisions } = derive(state, setting, keys)
+  if (!list) return undefined
+  const me = setting.me
+  const home = setting.projects[0]
+  const since = iso(Date.now() - STATUS_DAYS * 86_400_000)
+  const mine = Object.entries((await readLocal(host)).shared)
+  const statusPath = (person: string) => ({ project: home, path: `/?circle-team=${person}` })
+  const waitsOnMe: TeamRow[] = []
+  const others = new Map<string, TeamRow[]>()
+  const wait = (person: string, row: TeamRow) => others.set(person, [...(others.get(person) ?? []), row])
+  for (const c of cards.values()) {
+    if (c.closed || c.release || endOf(c, c.body.rule, c.asked, now())) continue
+    const title = oneLine(c.body.text) || c.body.questions[0]?.text
+    const sent = mine.find(([, s]) => s.card === c.card)?.[0]
+    const open = { project: home, path: sent ? `/?inbox=${sent}` : `/?inbox=circle:${c.card}` }
+    const waiting = c.body.decider ? (c.answers.some((a) => a.by === c.body.decider) ? [] : [c.body.decider]) : c.asked.filter((n) => !c.answers.some((a) => a.by === n))
+    for (const person of waiting) {
+      const row: TeamRow = { person, project: c.body.project, kind: 'card', title, at: c.at, open }
+      if (person === me) waitsOnMe.push(row)
+      else wait(person, row)
+    }
+  }
+  const landed: TeamRow[] = []
+  const decided: TeamRow[] = decisionsOf(state, setting, keys, decisions)
+    .filter((d) => d.at >= since && !d.source)
+    .map((d) => ({ person: d.decider ?? d.asker, project: d.project, kind: 'decided', title: `${oneLine(cards.get(d.ref)?.body.text ?? '') || d.question} → ${d.decision}`, at: d.at, open: { project: home, path: '/?circle-team=decisions' } }))
+  const statuses = statusesOf(state, setting, keys, list, auth)
+  for (const { by, body } of statuses) {
+    const open = (ref?: number): TeamRow['open'] => (by === me && ref ? { project: body.project, path: `/?conversation=${ref}` } : statusPath(by))
+    const rows = (kind: TeamRow['kind'], p?: StatusPart) => (p?.items ?? []).map((i): TeamRow => ({ person: by, project: body.project, kind, ...(i.title ? { title: i.title } : {}), n: p!.n, at: i.at, open: open(i.ref) }))
+    if (by !== me && body.waits?.n) wait(by, { ...rows('waits', body.waits).at(-1)!, title: body.waits.items.at(-1)?.title ?? `${body.waits.n} open ${body.waits.n === 1 ? 'question' : 'questions'}` })
+    landed.push(...rows('landed', body.landed))
+    decided.push(...rows('decided', body.decided))
+  }
+  const newest = (a: TeamRow, b: TeamRow) => b.at.localeCompare(a.at)
+  return {
+    group: setting.group,
+    me,
+    at: now(),
+    people: list.members.map((m) => ({ name: m.name, ...(m.avatar ? { avatar: m.avatar } : {}) })),
+    waitsOnMe: waitsOnMe.toSorted((a, b) => a.at.localeCompare(b.at)),
+    waitsOnOthers: [...others].map(([person, rows]) => ({ person, oldest: rows.map((r) => r.at).toSorted()[0]!, rows: rows.toSorted((a, b) => a.at.localeCompare(b.at)) })).toSorted((a, b) => a.oldest.localeCompare(b.oldest)),
+    landed: landed.filter((r) => r.at >= since).toSorted(newest),
+    decided: decided.filter((r) => r.at >= since).toSorted(newest),
+    sharing: statuses.map(({ by, at, body }) => ({ person: by, project: body.project, at, ...(body.goal ? { goal: body.goal } : {}), quiet: !body.waits?.n && !body.landed?.items.some((i) => i.at >= since) && !body.decided?.n })),
+    silent: list.members.map((m) => m.name).filter((n) => !statuses.some((x) => x.by === n)),
+  }
+}
 const inPreview = () => Boolean(process.env.ULTIMATE_INSTANCE_OWNER)
 
 let names = new Map<string, string>()
@@ -528,6 +711,69 @@ async function view(host: ExtensionHost): Promise<View> {
   return { ...common, stage: 'member', enabled, requests, incoming, outgoing, standing, devices, decisions: decisionsOf(state, setting, keys, decisions), ...(keyStep ? { keyStep } : {}), ...(hub ? { hub } : {}), ...(runs ? { hubOwner: { name: runs.owner, by: list?.hubs?.find((h) => h.name === runs.owner)?.by ?? runs.owner, at: runs.at, here: runs.owner === hub?.key } } : {}) }
 }
 
+/** One signed change to the team, in words: who did it, when, and the record it rests on. */
+export type ActivityRow = { at: string; by: string; what: string; id: string }
+
+/**
+ * The team's audit trail from the verified log, newest first: member list changes (joins, removals, owners, hub keys),
+ * co-sign proposals, devices added and removed, cards asked and closed, decision follow-ups. Refused records are not in it.
+ */
+async function activity(host: ExtensionHost): Promise<ActivityRow[]> {
+  const setting = await settingOf(host)
+  const { keys } = await secretsOf(host, setting?.group, setting?.me)
+  if (!setting || !joined(setting) || !keys) return []
+  await loadLog(host, setting.group)
+  const state = stateOf(host)
+  const { cards, refused } = derive(state, setting, keys)
+  const bad = new Set(refused.map((r) => r.id))
+  const lists = new Map([...state.records.values()].flatMap((r) => (r.kind === 'members' && r.group === setting.group && !bad.has(r.id) ? [[r.list.version, r.list] as const] : [])))
+  const rows: ActivityRow[] = []
+  for (const r of state.records.values()) {
+    if (r.group !== setting.group || bad.has(r.id)) continue
+    const what = ((): string | undefined => {
+      switch (r.kind) {
+        case 'members': {
+          const before = lists.get(r.list.version - 1)
+          if (!before) return 'started the team'
+          const names = (l: Members) => l.members.map((m) => m.name)
+          const hubs = (l: Members) => (l.hubs ?? []).map((h) => h.name)
+          const parts = [
+            ...names(r.list).filter((n) => !names(before).includes(n)).map((n) => `approved @${n}`),
+            ...names(before).filter((n) => !names(r.list).includes(n)).map((n) => `removed @${n}`),
+            ...hubs(r.list).filter((n) => !hubs(before).includes(n)).map((n) => `added hub key ${n}`),
+            ...hubs(before).filter((n) => !hubs(r.list).includes(n)).map((n) => `revoked hub key ${n}`),
+            ...(ownersChanged(before, r.list) ? [changeOf(before, r.list)] : []),
+          ]
+          return `${parts.join(', ') || 'signed member list'} (v${r.list.version}${r.proposal ? `, co-signed by @${r.proposal.by}` : ''})`
+        }
+        case 'propose':
+          return `proposed: ${lists.get(r.list.version - 1) ? changeOf(lists.get(r.list.version - 1)!, r.list) : 'a member list'}; waits for a second owner`
+        case 'device':
+          return r.n === 1 ? `added device "${r.label}"` : `renewed device "${r.label}"`
+        case 'revoke':
+          return `removed device ${r.device}`
+        case 'share': {
+          const c = cards.get(r.card)
+          return c ? `asked the circle: ${oneLine(c.body.text)}` : 'asked a card not sealed for you'
+        }
+        case 'release':
+          return `${r.how === 'send' ? 'sent' : 'withdrew'} a card`
+        case 'decision':
+          return r.n === 1 ? 'imported decisions' : 'changed a decision follow-up'
+        case 'answer':
+        case 'closed':
+        case 'join':
+        case 'hub':
+        case 'vault':
+        case 'status':
+          return undefined
+      }
+    })()
+    if (what) rows.push({ at: r.at, by: r.by, what, id: r.id })
+  }
+  return rows.toSorted((a, b) => b.at.localeCompare(a.at)).slice(0, 100)
+}
+
 /** What list `next` changes from `list`, in words. */
 function changeOf(list: Members, next: Members) {
   const names = (l: Members) => l.members.map((m) => m.name)
@@ -568,7 +814,7 @@ async function post(setting: Joined, token: string, w: Wire): Promise<boolean> {
   if (response.status === 409 && w.kind === 'release') throw new Error('Another member released this card first')
   if (response.status === 409 && w.kind === 'hub') throw new Error('Another founder took over this hub first: open Settings → Circle to see who runs it')
   if (response.status === 409) throw new Error(`The relay already holds a different ${w.id}: open Settings → Circle to see the current state, then try again`)
-  if (response.status >= 500) return false
+  if (response.status >= 500 || (response.status === 429 && w.kind === 'status')) return false
   throw new Error(`The relay refused ${w.id}: ${got.error ?? `HTTP ${response.status}`}`)
 }
 
@@ -651,7 +897,7 @@ function connect(host: ExtensionHost, setting: Joined, token: string) {
     let live = false
     ws.onmessage = (event) => {
       if (event.data === 'pong') return
-      let data: { seq?: number; body?: string; caughtUp?: number; more?: number }
+      let data: { seq?: number; body?: string; caughtUp?: number; more?: number; status?: string }
       try {
         data = JSON.parse(String(event.data)) as typeof data
       } catch {
@@ -668,6 +914,10 @@ function connect(host: ExtensionHost, setting: Joined, token: string) {
         state.online = true
         delete state.error
         settle()
+        return
+      }
+      if (typeof data.status === 'string') {
+        if (takeStatus(state, setting.group, data.status) && live) void changed(host, setting.group)
         return
       }
       if (typeof data.seq !== 'number' || typeof data.body !== 'string') return
@@ -1076,7 +1326,7 @@ async function writeDecision(host: ExtensionHost, d: DecisionView) {
 // ---------- actions ----------
 
 const personOnly = (ctx: ActionContext) => {
-  if (ctx.by.source !== 'person') throw new Error('Only a person shares a card with the circle or answers one: press the button yourself')
+  if (ctx.by.source !== 'person') throw new Error('Only a person changes what the circle shares or answers: press the button yourself')
 }
 
 /**
@@ -1234,6 +1484,42 @@ async function changeList(host: ExtensionHost, at: Awaited<ReturnType<typeof rea
 export const actions = {
   async state(_args: unknown, ctx: ActionContext) {
     return view(ctx.host)
+  },
+  /** The team brief of this project's circle (see `Team`), or null before joining. Read-only; the hub reads it over HTTP. */
+  async team(_args: unknown, ctx: ActionContext) {
+    return (await team(ctx.host)) ?? null
+  },
+  /** The team's audit trail: the last 100 signed changes in words, newest first. Read-only. */
+  async activity(_args: unknown, ctx: ActionContext) {
+    return activity(ctx.host)
+  },
+  /**
+   * `{ share? }` → `{ share, body, last? }`: this project's share switches (or `share` to try, from a person only), the
+   * exact status body they would send now (null when off), and when the last status went out. Changes nothing.
+   */
+  async statusPreview(args: unknown, ctx: ActionContext) {
+    const setting = joinedSetting(await settingOf(ctx.host))
+    const trial = ctx.by.source === 'person' ? shareArg((args as { share?: unknown } | null)?.share) : undefined
+    const share = trial ?? shareOf(setting, projectName(ctx.host))
+    const last = (await readLocal(ctx.host)).status
+    return { share, body: (await statusBody(ctx.host, share)) ?? null, ...(last?.at ? { last: iso(last.at), next: iso(last.at + STATUS_HOUR), live: !!last.hash } : {}) }
+  },
+  /** `{ share }`: this person sets what this project's status shares. Turning a part on asks his passkey; it publishes at once. */
+  async shareStatus(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const share = shareArg((args as { share?: unknown } | null)?.share)
+    if (!share) throw new Error('share is { on, waits, landed, decided, titles, goal }, each true or false')
+    const setting = joinedSetting(await settingOf(ctx.host))
+    const project = projectName(ctx.host)
+    const before = shareOf(setting, project)
+    const { keys } = await secretsOf(ctx.host, setting.group, setting.me)
+    if (!keys?.device) throw new Error('Finish the one-time key setup in Settings → Circle first: a status is signed by this device')
+    if ((Object.keys(share) as (keyof Share)[]).some((k) => share[k] && !before[k])) await confirmed(ctx.host, setting, keys, args, { op: 'share', project, share })
+    await writeSetting(ctx.host, setting.group, (c) => {
+      c.share = { ...((c.share as object | undefined) ?? {}), [project]: share } as unknown as JsonObject
+    })
+    await publishStatus(ctx.host, (Object.keys(share) as (keyof Share)[]).some((k) => before[k] && !share[k]))
+    return actions.statusPreview(null, ctx)
   },
   /** `{ relay, group, clientId }`: starts a new circle that this person creates; sign in next. */
   async create(args: unknown, ctx: ActionContext) {
@@ -1647,8 +1933,13 @@ export default function circle(host: ExtensionHost) {
     const stopMessages = every(15_000, () => {
       void settingOf(host).then((s) => (s && joined(s) && stateOf(host).stop ? continueBranches(host, s) : undefined)).catch((error: unknown) => host.notice(`Circle: ${(error as Error).message}`))
     }, { unref: true })
+    const stopStatus = every(5 * 60_000, () => {
+      if (stateOf(host).online) void publishStatus(host).catch((error: unknown) => host.notice(`Circle: the status did not go out: ${(error as Error).message}`))
+    }, { unref: true })
+    host.implement(CircleApi, { team: () => team(host) })
     opened.defer(() => {
       stopMessages()
+      stopStatus()
       state.signingIn?.abort()
       state.stop?.()
       delete state.stop

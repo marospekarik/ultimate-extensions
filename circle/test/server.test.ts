@@ -9,6 +9,7 @@ import { afterEach, beforeEach, test } from 'node:test'
 import { fingerprint, newKeys, seal, aadOf, signWire } from '../crypto.ts'
 import type { Keys } from '../crypto.ts'
 import { inviteCode } from '../invite.ts'
+import { writeRefusal } from '../records.ts'
 import type { Question, Wire } from '../records.ts'
 
 const { actions, continueBranches } = await import('../server.ts')
@@ -25,6 +26,8 @@ const questions: Question[] = [{ ref: '1', text: 'Which?', kind: 'choice', optio
 const answered: { id: number; text: string }[] = []
 let messages: unknown[]
 let standing: { [name: string]: number }
+let goals: { text: string }[] = []
+let landed: unknown[] = []
 function makeHost() {
   const resources = new Map<string, unknown>()
   return {
@@ -36,16 +39,18 @@ function makeHost() {
     emit: () => undefined,
     harness: () => ({
       commit: async () => undefined,
-      snapshot: async (doc: { definition: { kind: string } }) => (doc.definition.kind === 'ultimate.standing-agents' ? standing : { messages }),
+      snapshot: async (doc: { definition: { kind: string } }) => (doc.definition.kind === 'ultimate.standing-agents' ? standing : doc.definition.kind === 'goal' ? { goals } : { messages }),
     }),
-    need: () => ({ answer: async (id: number, text: string) => void answered.push({ id, text }) }),
+    need: () => ({ answer: async (id: number, text: string) => void answered.push({ id, text }), openQuestions: async () => [{ message: 5, conversation: 9, at: Date.now() - 3_600_000, text: 'Pick one for Acme Corp' }] }),
+    eventLog: { recent: async ({ events }: { events: { kind: string }[] }) => events.flatMap((e) => (e.kind === 'event.workspaces.landed' ? landed : [])) },
+    doc: (kind: string) => ({ definition: { kind } }),
     conversations: () => [],
   }
 }
 const ctx = () => ({ host, by: person.by }) as never
 const list = (version: number, names: [string, Keys][]) =>
   signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: 'maros', at: `2026-12-20T00:00:0${version}Z`, list: { version, creator: 'maros', members: names.map(([name, k]) => ({ name, sign: k.sign, box: k.box })) } }, me)
-const records = () => (host.resource('circle.state', () => ({ group: 'g', records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve(), tickets: new Map() })) as { records: Map<string, Wire> }).records
+const records = () => (host.resource('circle.state', () => ({ group: 'g', records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve(), tickets: new Map(), statuses: new Map() })) as { records: Map<string, Wire> }).records
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'circle-test-'))
@@ -372,4 +377,69 @@ test('a decision follow-up counts only as the next version, from a member who wa
   assert.equal(read([follow(Number.MAX_SAFE_INTEGER, 'reversed')]).status, 'open')
   const two = read([follow(2, 'done'), follow(Number.MAX_SAFE_INTEGER, 'reversed')])
   assert.deepEqual([two.status, two.n], ['done', 2])
+})
+
+const statusOf = async (by: string, keys: Keys, body: object, slot?: string) => {
+  const { createHash } = await import('node:crypto')
+  const sl = slot ?? createHash('sha256').update(`circle status/g/${(body as { project: string }).project}`).digest('hex').slice(0, 16)
+  const id = `status-${by}-${sl}`
+  return signWire<Extract<Wire, { kind: 'status' }>>({ v: 1, kind: 'status', group: 'g', by, at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), slot: sl, seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], aadOf('g', id)) }, keys)
+}
+const statuses = () => (host.resource('circle.state', () => undefined) as unknown as { statuses: Map<string, Wire> }).statuses
+
+test('a status carries only what the switches allow: nothing while off, no titles or goal until they are on', async () => {
+  const { statusBody } = await import('../server.ts')
+  goals = [{ text: 'Close the Acme Corp deal\nmore' }]
+  landed = [{ at: new Date().toISOString(), data: { conversationId: 12, title: 'Acme invoice export' } }]
+  const off = { on: false, waits: true, landed: true, decided: true, titles: true, goal: true }
+  assert.equal(await statusBody(host as never, off), undefined)
+  const quiet = await statusBody(host as never, { ...off, on: true, titles: false, goal: false })
+  assert.equal(JSON.stringify(quiet).includes('Acme'), false)
+  assert.deepEqual([quiet!.waits!.n, quiet!.landed!.n], [1, 1])
+  const loud = await statusBody(host as never, { ...off, on: true })
+  assert.equal(loud!.goal, 'Close the Acme Corp deal')
+  assert.equal(loud!.waits!.items[0]!.title, 'Pick one')
+  goals = []
+  landed = []
+})
+
+test('the team brief shows a member\'s status only when his own key signed it and it holds only status fields', async () => {
+  const body = { project: 'vavo-app', waits: { n: 2, items: [{ at: '2026-12-22T08:00:00Z' }] } }
+  const good = await statusOf('vavo', vavo, body)
+  const forged = { ...(await statusOf('vavo', me, { ...body, project: 'forged' })) }
+  const smuggled = await statusOf('vavo', vavo, { ...body, project: 'smuggled', brief: 'a long secret text' })
+  const wrongSlot = await statusOf('vavo', vavo, { ...body, project: 'other' }, 'aaaaaaaaaaaaaaaa')
+  await actions.state(undefined, ctx())
+  for (const w of [good, forged, smuggled, wrongSlot]) statuses().set(`${w.by}/${w.slot}`, w)
+  const team = await actions.team(undefined, ctx())
+  assert.deepEqual(team!.sharing.map((s) => s.project), ['vavo-app'])
+  assert.deepEqual(team!.waitsOnOthers.map((p) => [p.person, p.rows[0]!.title]), [['vavo', '2 open questions']])
+})
+
+test('only a member may write a status to the relay', () => {
+  const w = { v: 1, kind: 'status', group: 'g', id: 'status-eve-aaaaaaaaaaaaaaaa', by: 'eve', at: 'now', slot: 'aaaaaaaaaaaaaaaa', sig: '' } as Wire
+  const at = { group: 'g', login: 'eve', owners: ['maros'], members: ['maros', 'vavo'], hubs: [], shareOf: () => undefined, hubHeld: () => false }
+  assert.match(writeRefusal(w, at)!, /only a member publishes a status/)
+  assert.equal(writeRefusal({ ...w, by: 'vavo', id: 'status-vavo-aaaaaaaaaaaaaaaa' }, { ...at, login: 'vavo' }), undefined)
+})
+
+test('the activity tab names who approved and who removed whom, from the signed member lists only', async () => {
+  const tom = newKeys()
+  records().set('members-2', list(2, [['maros', me], ['vavo', vavo], ['tom', tom]]))
+  records().set('members-3', list(3, [['maros', me], ['vavo', vavo]]))
+  const forged = { ...list(4, [['maros', me]]), sig: list(4, [['maros', me]]).sig.replace(/^./, (c) => (c === 'A' ? 'B' : 'A')) }
+  records().set(forged.id, forged)
+  const rows = await actions.activity(undefined, ctx())
+  assert.deepEqual(rows.map((r) => `${r.by} ${r.what}`).toSorted(), ['maros approved @tom (v2)', 'maros removed @tom (v3)', 'maros started the team'])
+})
+
+test('only a person tries switches in the preview: an agent or another project gets the saved ones, so no title leaks', async () => {
+  goals = [{ text: 'Close the Acme Corp deal' }]
+  const all = { on: true, waits: true, landed: true, decided: true, titles: true, goal: true }
+  const agent = await actions.statusPreview({ share: all }, { host, by: { source: 'agent' } } as never)
+  assert.equal(agent.share.on, false)
+  assert.equal(agent.body, null)
+  const person = await actions.statusPreview({ share: all }, ctx())
+  assert.equal(person.body?.goal, 'Close the Acme Corp deal')
+  goals = []
 })

@@ -8,6 +8,7 @@ import { Input, Textarea } from '@/components/ui/input.solid.tsx'
 import { CopyValue } from '@/components/ui/copy-value.solid.tsx'
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control.solid.tsx'
 import { Checkbox } from '@/components/ui/checkbox.solid.tsx'
+import { Switch } from '@/components/ui/switch.solid.tsx'
 import { ToolImage } from '@/components/ai/tool.solid.tsx'
 import { Markdown } from '@/components/markdown/markdown.solid.tsx'
 import { actionRef, api, definePoint, defineWebExtension, errorMessage, keepLast, provide, ROOT, useAction, useCopy, useEvents, useUiState, writingAs } from '@/sdk/solid'
@@ -19,9 +20,9 @@ import type { Message } from '@/../../extensions/messages/refs.ts'
 import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
 import { openSettings, settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
 import { cardMessageId, decidesText, PASSKEY_NEED, RULES, shortPicks } from './records.ts'
-import type { Answer, Passkey, PasskeyNeed, Release, Rule, Status } from './records.ts'
+import type { Answer, Passkey, PasskeyNeed, Release, Rule, Share as ShareSwitches, Status, StatusBody, StatusPart, Team, TeamRow } from './records.ts'
 import { CircleChanged } from './refs.ts'
-import type { CardView, DecisionView, Hub, Person, View } from './server.ts'
+import type { ActivityRow, CardView, DecisionView, Hub, Person, View } from './server.ts'
 
 const StateAction = actionRef<null, View>('circle', 'state')
 const ImageAction = actionRef<{ card: string; n: number }, { data: string; mimeType: string }>('circle', 'image')
@@ -68,6 +69,15 @@ const DecideAction = actionRef<{ ref: string; owner?: string; due?: string; stat
 const ImportAction = actionRef<{ path?: string }, { imported: number; found: number }>('circle', 'importDecisions')
 /** A person only: writes a decision into this project's repo through a branch and its lander. */
 const WriteAction = actionRef<{ ref: string }, { conversation: number }>('circle', 'writeToRepo')
+/** The team's audit trail, newest first. */
+const ActivityAction = actionRef<null, ActivityRow[]>('circle', 'activity')
+/** The team brief of this project's circle, or null before joining. */
+const TeamAction = actionRef<null, Team | null>('circle', 'team')
+type Preview = { share: ShareSwitches; body: StatusBody | null; last?: string; next?: string; live?: boolean }
+/** This project's share switches (or `share` to try) and the exact status body they send. */
+const PreviewAction = actionRef<{ share?: ShareSwitches } | null, Preview>('circle', 'statusPreview')
+/** A person only: what this project's status shares; turning a part on asks the passkey. */
+const ShareStatusAction = actionRef<{ share: ShareSwitches }, Preview>('circle', 'shareStatus')
 
 const b64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const unb64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
@@ -485,6 +495,12 @@ let opened: string | undefined
 function InviteLink() {
   onSettled(() => {
     const url = new URL(location.href)
+    if (url.searchParams.has('circle-team')) {
+      const which = url.searchParams.get('circle-team')
+      url.searchParams.delete('circle-team')
+      history.replaceState(history.state, '', url)
+      return writingAs('app', () => openSettings(which === 'decisions' ? 'circle-decisions' : 'circle-team'))
+    }
     opened = url.searchParams.get('circle-invite') ?? undefined
     if (!opened) return
     url.searchParams.delete('circle-invite')
@@ -995,6 +1011,178 @@ function InviteCode(props: { code: string }) {
   )
 }
 
+const SWITCHES: { key: Exclude<keyof ShareSwitches, 'on'>; label: string; detail: string }[] = [
+  { key: 'waits', label: 'What waits on me', detail: 'how many of my cards are open, and since when' },
+  { key: 'landed', label: 'What landed', detail: 'how many branches landed, and when' },
+  { key: 'decided', label: 'What I decided', detail: 'how many cards I answered, and when' },
+  { key: 'titles', label: 'Titles', detail: 'the card and branch titles; they can name clients' },
+  { key: 'goal', label: 'Goal line', detail: 'the first line of the open goal; it can name clients' },
+]
+const clock = (at: string) => new Date(Math.max(Date.parse(at), Date.now())).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+const ago = (at: string) => {
+  const h = Math.max(0, (Date.now() - Date.parse(at)) / 3_600_000)
+  return h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} d`
+}
+
+/** Settings → Team: what this project's status shares (switches and the exact preview), and the team brief. */
+function TeamSettings() {
+  const view = useView()
+  const [error, setError] = createSignal<string>()
+  const preview = useAction(PreviewAction, null, { conversation: ROOT, on: () => view.data()?.online, onError: keepLast })
+  const [draft, setDraft] = createSignal<ShareSwitches>()
+  const share = () => draft() ?? preview.data()?.share
+  const tried = useAction(PreviewAction, () => (draft() ? { share: draft()! } : null), { conversation: ROOT, onError: keepLast })
+  const shown = () => (draft() ? tried.data() : preview.data())
+  const changed = () => !!draft() && JSON.stringify(draft()) !== JSON.stringify(preview.data()?.share)
+  const set = (key: keyof ShareSwitches, on: boolean) => setDraft({ ...share()!, [key]: on })
+  const save = () => call(async () => { await withPasskey(ShareStatusAction, { share: draft()! }); setDraft(undefined); await preview.refetch() }, setError)
+  return (
+    <div class="flex max-w-xl flex-col gap-4 text-[0.8125rem]" data-circle-team-settings>
+      <Show when={view.data()?.stage === 'member'} fallback={<p class="text-muted-foreground">Join a circle first: Settings → Circle.</p>}>
+        <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-share>
+          <label class="flex items-start gap-3 px-3 py-3">
+            <span class="min-w-0 flex-1">
+              <span class="block font-medium">Share {view.data()?.project}'s status with {view.data()?.group}</span>
+              <span class="block text-muted-foreground">Off: the team sees nothing of this project. On: a sealed status, at most once an hour, only when it changed.</span>
+            </span>
+            <Switch aria-label="Share this project's status" checked={!!share()?.on} onCheckedChange={(on) => set('on', on)} data-circle-switch="on" />
+          </label>
+          <Show when={share()?.on}>
+            <For each={SWITCHES}>
+              {(s) => (
+                <label class="flex items-start gap-3 border-t border-border/60 px-3 py-2.5 max-md:py-3">
+                  <span class="min-w-0 flex-1">
+                    <span class="block">{s.label}</span>
+                    <span class="block text-[0.75rem] text-muted-foreground">{s.detail}</span>
+                  </span>
+                  <Switch aria-label={s.label} checked={!!share()?.[s.key]} onCheckedChange={(on) => set(s.key, on)} data-circle-switch={s.key} />
+                </label>
+              )}
+            </For>
+          </Show>
+          <div class="border-t border-border/60 bg-muted/30 px-3 py-2.5" data-circle-preview>
+            <p class="mb-1.5 font-mono text-[0.6875rem] text-muted-foreground uppercase">Exactly what the team gets{changed() ? ' after Save' : ''}</p>
+            <Show when={shown()?.body} fallback={<p class="text-muted-foreground">Nothing. No status leaves this machine.</p>}>
+              {(body) => <StatusLines body={body()} />}
+            </Show>
+            <Show when={!changed() && preview.data()?.last}>
+              <p class="mt-1.5 font-mono text-[0.6875rem] text-muted-foreground">{preview.data()!.live ? `Last sent ${ago(preview.data()!.last!)} ago, sealed for every member. The next one goes out when this changes, after ${clock(preview.data()!.next!)}.` : `Withdrawn from the relay. The next status goes out after ${clock(preview.data()!.next!)}.`}</p>
+            </Show>
+          </div>
+          <Show when={changed()}>
+            <div class="flex gap-2 border-t border-border/60 px-3 py-2.5">
+              <Button size="sm" class="max-md:h-11" onClick={save} data-agent-confirm="Changes what this project shares with the team">
+                <ShieldCheck class="size-3.5" /> Save
+              </Button>
+              <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => setDraft(undefined)}>Cancel</Button>
+            </div>
+          </Show>
+        </section>
+        <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
+        <TeamBrief />
+        <Activity />
+      </Show>
+    </div>
+  )
+}
+
+/** A status body as the team reads it: counts, times, and titles or the goal only where they are there. */
+function StatusLines(props: { body: StatusBody }) {
+  const part = (label: string, p?: StatusPart) => p && (
+    <li>
+      <span class="font-medium">{label}: {p.n}</span>
+      <For each={p.items}>{(i) => <span class="block truncate pl-3 text-muted-foreground">{ago(i.at)} ago{i.title ? ` · ${i.title}` : ''}</span>}</For>
+    </li>
+  )
+  return (
+    <ul class="flex flex-col gap-1 font-mono text-[0.75rem]" data-circle-status-body>
+      <li class="text-muted-foreground">project: {props.body.project}</li>
+      {part('waits on me', props.body.waits)}
+      {part('landed', props.body.landed)}
+      {part('decided', props.body.decided)}
+      <Show when={props.body.goal}><li><span class="font-medium">goal:</span> {props.body.goal}</li></Show>
+    </ul>
+  )
+}
+
+/** The team brief, as the hub shows it: waits on me, waits on others by person, landed, decided, quiet projects folded. */
+function TeamBrief() {
+  const changes = useEvents({ events: [CircleChanged], limit: 1 })
+  const team = useAction(TeamAction, null, { conversation: ROOT, on: () => changes()?.[0]?.id, every: 120_000, focus: true, onError: keepLast })
+  const avatar = (name: string) => team.data()?.people.find((p) => p.name === name)?.avatar
+  const Row = (props: { row: TeamRow; who?: boolean }) => (
+    <a class="flex items-start gap-2 border-t border-border/60 px-3 py-2 hover:bg-accent/30 max-md:py-2.5" href={props.row.open.path} data-circle-team-row={props.row.kind}>
+      <Show when={props.who}><Avatar name={props.row.person} avatar={avatar(props.row.person)} /></Show>
+      <span class="min-w-0 flex-1">
+        <span class="block truncate">{props.row.title ?? `${props.row.n ?? 1} ${props.row.kind === 'waits' ? 'open' : props.row.kind}`}</span>
+        <span class="block font-mono text-[0.6875rem] text-muted-foreground">{props.row.project} · {ago(props.row.at)}</span>
+      </span>
+    </a>
+  )
+  const Group = (props: { title: string; rows: TeamRow[]; who?: boolean; empty: string }) => (
+    <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60">
+      <h3 class="px-3 py-2 font-medium">{props.title} <span class="font-mono text-[0.6875rem] text-muted-foreground">{props.rows.length}</span></h3>
+      <Show when={props.rows.length} fallback={<p class="border-t border-border/60 px-3 py-2 text-muted-foreground">{props.empty}</p>}>
+        <For each={props.rows.slice(0, 8)}>{(r) => <Row row={r} who={props.who} />}</For>
+      </Show>
+    </section>
+  )
+  return (
+    <Show when={team.data()}>
+      {(t) => (
+        <div class="flex flex-col gap-3" data-circle-team>
+          <h2 class="font-medium">Team brief · {t().group}</h2>
+          <Group title="Waits on me" rows={t().waitsOnMe} who empty="Nothing waits on you." />
+          <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60">
+            <h3 class="px-3 py-2 font-medium">Waits on others</h3>
+            <Show when={t().waitsOnOthers.length} fallback={<p class="border-t border-border/60 px-3 py-2 text-muted-foreground">Nothing waits on the others.</p>}>
+              <For each={t().waitsOnOthers}>
+                {(p) => (
+                  <div data-circle-team-person={p.person}>
+                    <p class="flex items-center gap-2 border-t border-border/60 px-3 py-1.5 font-mono text-[0.6875rem] text-muted-foreground"><Avatar name={p.person} avatar={avatar(p.person)} /> @{p.person} · oldest {ago(p.oldest)}</p>
+                    <For each={p.rows}>{(r) => <Row row={r} />}</For>
+                  </div>
+                )}
+              </For>
+            </Show>
+          </section>
+          <Group title="Landed" rows={t().landed} who empty="Nothing landed this week." />
+          <Group title="Decided" rows={t().decided} who empty="Nothing decided this week." />
+          <details class="rounded-lg border border-border/70 bg-card/60 px-3 py-2 text-muted-foreground" data-circle-team-quiet>
+            <summary class="cursor-pointer">Quiet: {((n) => `${n} ${n === 1 ? 'project' : 'projects'}`)(t().sharing.filter((s) => s.quiet).length)}{t().silent.length ? ` · not sharing: ${t().silent.map((n) => `@${n}`).join(', ')}` : ''}</summary>
+            <For each={t().sharing}>{(s) => <p class="font-mono text-[0.6875rem]">@{s.person} · {s.project} · {ago(s.at)} ago{s.goal ? ` · ${s.goal}` : ''}</p>}</For>
+          </details>
+        </div>
+      )}
+    </Show>
+  )
+}
+
+/** Every signed change to the team, so nobody changes members, owners or devices unseen. */
+function Activity() {
+  const changes = useEvents({ events: [CircleChanged], limit: 1 })
+  const rows = useAction(ActivityAction, null, { conversation: ROOT, on: () => changes()?.[0]?.id, onError: keepLast })
+  return (
+    <details class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-activity>
+      <summary class="cursor-pointer px-3 py-2 font-medium">Activity <span class="font-mono text-[0.6875rem] text-muted-foreground">{rows.data()?.length ?? 0} signed changes</span></summary>
+      <For each={rows.data() ?? []}>
+        {(r) => (
+          <p class="border-t border-border/60 px-3 py-2" data-circle-activity-row>
+            <span class="font-medium">@{r.by}</span> {r.what}
+            <span class="block font-mono text-[0.6875rem] text-muted-foreground">{new Date(r.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+          </p>
+        )}
+      </For>
+    </details>
+  )
+}
+
+function TeamSummary() {
+  const changes = useEvents({ events: [CircleChanged], limit: 1 })
+  const team = useAction(TeamAction, null, { conversation: ROOT, on: () => changes()?.[0]?.id, onError: keepLast })
+  return <span>{team.data() ? `${team.data()!.waitsOnMe.length} wait on you · ${team.data()!.waitsOnOthers.length} people waited on` : 'not joined'}</span>
+}
+
 function DecisionsSummary() {
   const view = useView()
   const open = () => (view.data()?.decisions ?? []).filter((d) => d.status === 'open').length
@@ -1019,6 +1207,7 @@ export default defineWebExtension({
   provides: [
     settingsSection({ id: 'circle', title: 'Circle', order: 60, summary: CircleSummary, body: CircleSettings }),
     settingsSection({ id: 'circle-decisions', title: 'Decisions', order: 61, summary: DecisionsSummary, body: Decisions }),
+    settingsSection({ id: 'circle-team', title: 'Team', order: 62, summary: TeamSummary, body: TeamSettings }),
     provide(MessageExtras, AskCircle), provide(OptionMarks, useMarks), provide(InboxItems, useInboxItems)],
   entries: { 'circle.note': JoinedNote },
 })
