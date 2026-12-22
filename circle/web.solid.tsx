@@ -36,7 +36,7 @@ const ReleaseAction = actionRef<{ card: string; how: Release }, { sent: boolean 
 /** A person only: the standing agents of this project whose cards go to the circle with no press. */
 const HubAction = actionRef<{ agents: string[]; perDay?: number; dueHours?: number; decider?: string }, View>('circle', 'hub')
 /** A person only, on the hub machine: makes this project's hub key; an owner pastes its code. */
-const HubKeyAction = actionRef<{ code?: string } | null, { code: string; words: string }>('circle', 'hubKey')
+const HubKeyAction = actionRef<{ code?: string }, { code: string; words: string }>('circle', 'hubKey')
 /** A person only, an owner: adds a hub machine's key. */
 const AddHubAction = actionRef<{ code: string }, View>('circle', 'addHub')
 /** A person only, an owner: makes a member an owner or a member only; with two owners it waits for a co-sign. */
@@ -44,7 +44,7 @@ const OwnerAction = actionRef<{ name: string; owner: boolean }, View & { waits?:
 /** A person only, an owner: co-signs another owner's change. */
 const CosignAction = actionRef<{ version: number }, View>('circle', 'cosign')
 /** A person only: moves this project's hub to this machine. */
-const TakeoverAction = actionRef<null, View>('circle', 'takeover')
+const TakeoverAction = actionRef<object, View>('circle', 'takeover')
 /** A person only: starts a circle he creates. */
 const CreateAction = actionRef<{ relay: string; group: string; clientId: string }, View>('circle', 'create')
 /** A person only: joins the circle an invite code names. */
@@ -669,7 +669,7 @@ function CircleSettings() {
         </div>
       </Show>
       <Show when={v()?.stage === 'member' && v()?.enabled}>
-        <HubSettings view={v()!} save={(hub) => act(() => withPasskey(HubAction, hub))} takeover={() => act(() => api.action(TakeoverAction, null, { conversationId: ROOT }))} />
+        <HubSettings view={v()!} save={(hub) => act(() => withPasskey(HubAction, hub))} takeover={() => act(() => withPasskey(TakeoverAction, {}))} />
       </Show>
       <Show when={v()?.requests.length}>
         <div class="flex flex-col gap-1" data-circle-requests>
@@ -692,7 +692,7 @@ function CircleSettings() {
           <p class="font-medium">Invite a co-founder</p>
           <div class="flex gap-2">
             <Input aria-label="GitHub login" class={field} placeholder="GitHub login" value={login()} onValueChange={setLogin} />
-            <Button class="max-md:h-11" disabled={!login().trim()} onClick={() => act(async () => setInvited(await api.action(InviteAction, { login: login() }, { conversationId: ROOT })))} data-agent-confirm="Makes a single-use invite link for this GitHub login">
+            <Button class="max-md:h-11" disabled={!login().trim()} onClick={() => act(async () => setInvited(await withPasskey(InviteAction, { login: login() })))} data-agent-confirm="Makes a single-use invite link for this GitHub login">
               Invite
             </Button>
           </div>
@@ -807,7 +807,7 @@ function HubKeys(props: { view: View; owner: boolean; act: (work: () => Promise<
         </div>
       </Show>
       <Show when={made()} fallback={
-        <Button variant="ghost" class="self-start max-md:h-11" onClick={() => props.act(async () => setMade(await api.action(HubKeyAction, null, { conversationId: ROOT })))} data-agent-confirm="Makes a hub key for this project on this machine">
+        <Button variant="ghost" class="self-start max-md:h-11" onClick={() => props.act(async () => setMade(await withPasskey(HubKeyAction, {})))} data-agent-confirm="Makes a hub key for this project on this machine">
           <KeyRound class="size-3.5" /> Make a hub key for {props.view.project} on this machine
         </Button>
       }>
