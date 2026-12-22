@@ -6,7 +6,7 @@
  */
 import { DurableObject } from 'cloudflare:workers'
 import { deviceAuth } from '../crypto.ts'
-import { listRefusal, ownersOf, parseWire, STATUS_DAYS, writeRefusal } from '../records.ts'
+import { listRefusal, ownersOf, parseWire, REQUESTS_PER_DAY, STATUS_DAYS, writeRefusal } from '../records.ts'
 import type { Members, Wire } from '../records.ts'
 import { JOIN_PAGE } from './join.ts'
 
@@ -185,6 +185,10 @@ export class Group extends DurableObject<Env> {
       members: list?.members.map((m) => m.name) ?? [],
       hubs: list?.hubs?.map((h) => h.name) ?? [],
       hubHeld: (slot, n) => !!one('SELECT body FROM records WHERE id = ?', `hub-${slot}-${n}`),
+      requestOf: (req) => {
+        const q = one('SELECT body FROM records WHERE id = ?', `request-${req}`)
+        return q ? (JSON.parse(q) as { by: string; to: string }) : undefined
+      },
       shareOf: (card) => {
         const share = one('SELECT body FROM records WHERE id = ?', `share-${card}-1`)
         return share ? (JSON.parse(share) as { by: string; to: string[]; decider?: string }) : undefined
@@ -194,7 +198,11 @@ export class Group extends DurableObject<Env> {
     const key = [...(list?.members ?? []), ...(list?.hubs ?? [])].find((m) => m.name === record.by)?.sign
     const listWhy = record.kind === 'members' ? listRefusal(list, record, this.creator(), auth.ok) : undefined
     const keyWhy = record.kind === 'join' || record.kind === 'members' || (!key && record.kind === 'propose') ? undefined : key ? auth.refusal(record, key) : 'not a member'
-    if (why || listWhy || keyWhy) return json({ error: why ?? listWhy ?? keyWhy }, 403)
+    const late = (record.kind === 'request' || record.kind === 'reply') && Math.abs(Date.parse(record.at) - Date.now()) > 10 * 60_000 ? 'the record time is more than 10 minutes off: check the clock of this machine' : undefined
+    const day = new Date(Date.now() - 86_400_000).toISOString()
+    const flood = record.kind === 'request' && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM records WHERE id LIKE 'request-%' AND json_extract(body, '$.by') = ? AND json_extract(body, '$.at') > ?", member.login, day).one().n >= REQUESTS_PER_DAY ? `at most ${REQUESTS_PER_DAY} requests a day` : undefined
+    if (why || listWhy || keyWhy || late) return json({ error: why ?? listWhy ?? keyWhy ?? late }, 403)
+    if (flood) return json({ error: flood }, 429)
     if (record.kind === 'status') return this.status(record, body)
     const held = this.sql.exec<{ body: string }>('SELECT body FROM records WHERE id = ?', record.id).toArray()[0]
     if (held) return json({ error: `${record.id} is already on the relay`, duplicate: true, sig: (JSON.parse(held.body) as { sig?: string }).sig }, 409)
