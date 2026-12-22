@@ -1386,14 +1386,16 @@ function TeamPrompt(props: { view: View }) {
         <p class="text-[0.75rem] text-muted-foreground">Every member's agents load this file from the repo. It states behaviour; the policy above enforces the rules.</p>
       </div>
       <div class="border-t border-border/60 px-3 py-2.5">
-        <Textarea aria-label="Team prompt" class="min-h-48 font-mono text-[0.75rem] leading-relaxed" value={body()} onValueChange={setText} data-circle-team-prompt-text />
+        <Textarea aria-label="Team prompt" class="min-h-48 font-mono text-[0.75rem] leading-relaxed" readonly={props.view.observers.includes(props.view.me ?? '')} value={body()} onValueChange={setText} data-circle-team-prompt-text />
       </div>
+      <Show when={!props.view.observers.includes(props.view.me ?? '')} fallback={<p class="border-t border-border/60 px-3 py-2.5 font-mono text-[0.6875rem] text-muted-foreground" data-circle-observer-readonly>You observe this team: you read the team prompt and cannot propose a change.</p>}>
       <div class="flex flex-wrap items-center gap-2 border-t border-border/60 px-3 py-2.5">
-        <Button size="sm" class="max-md:h-11" disabled={!body().trim() || props.view.observers.includes(props.view.me ?? '')} onClick={() => call(async () => setSent((await withPasskey(ProposeTeamPromptAction, { body: body() })).conversation), setError)} data-circle-team-prompt-propose data-agent-confirm="Starts a branch that commits the team prompt and lands it through this project's lander">
+        <Button size="sm" class="max-md:h-11" disabled={!body().trim()} onClick={() => call(async () => setSent((await withPasskey(ProposeTeamPromptAction, { body: body() })).conversation), setError)} data-circle-team-prompt-propose data-agent-confirm="Starts a branch that commits the team prompt and lands it through this project's lander">
           <FileText class="size-3.5" /> {prompt.data()?.committed ? 'Propose this change' : 'Add it to the repo'}
         </Button>
         <span class="font-mono text-[0.6875rem] text-muted-foreground">A branch commits it. The project's lander merges it or opens a pull request.</span>
       </div>
+      </Show>
       <Show when={sent()}>{(id) => <p class="border-t border-border/60 px-3 py-2"><a class="underline underline-offset-2" href={`/?conversation=${id()}`} data-circle-team-prompt-branch>Branch #{id()}</a> commits it now.</p>}</Show>
       <Show when={error()}><p class="flex items-center gap-1.5 border-t border-border/60 px-3 py-2 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
     </section>
@@ -1552,7 +1554,9 @@ function Requests() {
         <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-requests>
           <div class="flex items-center gap-2 px-3 py-2">
             <h3 class="flex-1 font-medium">Requests <span class="font-mono text-[0.6875rem] text-muted-foreground">{v().asks.filter((q) => !q.end).length} open</span></h3>
-            <Button size="sm" variant="outline" class="max-md:h-11" disabled={v().observers.includes(v().me ?? '')} onClick={() => setAsking(!asking())} data-circle-ask-person><Inbox class="size-3.5" /> Ask a person</Button>
+            <Show when={!v().observers.includes(v().me ?? '')}>
+              <Button size="sm" variant="outline" class="max-md:h-11" onClick={() => setAsking(!asking())} data-circle-ask-person><Inbox class="size-3.5" /> Ask a person</Button>
+            </Show>
           </div>
           <Show when={asking()}><div class="border-t border-border/60 px-3 py-3"><AskForm view={v()} done={() => setAsking(false)} /></div></Show>
           <For each={v().asks}>
