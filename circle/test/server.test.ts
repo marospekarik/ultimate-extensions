@@ -422,3 +422,13 @@ test('only a member may write a status to the relay', () => {
   assert.match(writeRefusal(w, at)!, /only a member publishes a status/)
   assert.equal(writeRefusal({ ...w, by: 'vavo', id: 'status-vavo-aaaaaaaaaaaaaaaa' }, { ...at, login: 'vavo' }), undefined)
 })
+
+test('the activity tab names who approved and who removed whom, from the signed member lists only', async () => {
+  const tom = newKeys()
+  records().set('members-2', list(2, [['maros', me], ['vavo', vavo], ['tom', tom]]))
+  records().set('members-3', list(3, [['maros', me], ['vavo', vavo]]))
+  const forged = { ...list(4, [['maros', me]]), sig: list(4, [['maros', me]]).sig.replace(/^./, (c) => (c === 'A' ? 'B' : 'A')) }
+  records().set(forged.id, forged)
+  const rows = await actions.activity(undefined, ctx())
+  assert.deepEqual(rows.map((r) => `${r.by} ${r.what}`).toSorted(), ['maros approved @tom (v2)', 'maros removed @tom (v3)', 'maros started the team'])
+})

@@ -711,6 +711,69 @@ async function view(host: ExtensionHost): Promise<View> {
   return { ...common, stage: 'member', enabled, requests, incoming, outgoing, standing, devices, decisions: decisionsOf(state, setting, keys, decisions), ...(keyStep ? { keyStep } : {}), ...(hub ? { hub } : {}), ...(runs ? { hubOwner: { name: runs.owner, by: list?.hubs?.find((h) => h.name === runs.owner)?.by ?? runs.owner, at: runs.at, here: runs.owner === hub?.key } } : {}) }
 }
 
+/** One signed change to the team, in words: who did it, when, and the record it rests on. */
+export type ActivityRow = { at: string; by: string; what: string; id: string }
+
+/**
+ * The team's audit trail from the verified log, newest first: member list changes (joins, removals, owners, hub keys),
+ * co-sign proposals, devices added and removed, cards asked and closed, decision follow-ups. Refused records are not in it.
+ */
+async function activity(host: ExtensionHost): Promise<ActivityRow[]> {
+  const setting = await settingOf(host)
+  const { keys } = await secretsOf(host, setting?.group, setting?.me)
+  if (!setting || !joined(setting) || !keys) return []
+  await loadLog(host, setting.group)
+  const state = stateOf(host)
+  const { cards, refused } = derive(state, setting, keys)
+  const bad = new Set(refused.map((r) => r.id))
+  const lists = new Map([...state.records.values()].flatMap((r) => (r.kind === 'members' && r.group === setting.group && !bad.has(r.id) ? [[r.list.version, r.list] as const] : [])))
+  const rows: ActivityRow[] = []
+  for (const r of state.records.values()) {
+    if (r.group !== setting.group || bad.has(r.id)) continue
+    const what = ((): string | undefined => {
+      switch (r.kind) {
+        case 'members': {
+          const before = lists.get(r.list.version - 1)
+          if (!before) return 'started the team'
+          const names = (l: Members) => l.members.map((m) => m.name)
+          const hubs = (l: Members) => (l.hubs ?? []).map((h) => h.name)
+          const parts = [
+            ...names(r.list).filter((n) => !names(before).includes(n)).map((n) => `approved @${n}`),
+            ...names(before).filter((n) => !names(r.list).includes(n)).map((n) => `removed @${n}`),
+            ...hubs(r.list).filter((n) => !hubs(before).includes(n)).map((n) => `added hub key ${n}`),
+            ...hubs(before).filter((n) => !hubs(r.list).includes(n)).map((n) => `revoked hub key ${n}`),
+            ...(ownersChanged(before, r.list) ? [changeOf(before, r.list)] : []),
+          ]
+          return `${parts.join(', ') || 'signed member list'} (v${r.list.version}${r.proposal ? `, co-signed by @${r.proposal.by}` : ''})`
+        }
+        case 'propose':
+          return `proposed: ${lists.get(r.list.version - 1) ? changeOf(lists.get(r.list.version - 1)!, r.list) : 'a member list'}; waits for a second owner`
+        case 'device':
+          return r.n === 1 ? `added device "${r.label}"` : `renewed device "${r.label}"`
+        case 'revoke':
+          return `removed device ${r.device}`
+        case 'share': {
+          const c = cards.get(r.card)
+          return c ? `asked the circle: ${oneLine(c.body.text)}` : 'asked a card not sealed for you'
+        }
+        case 'release':
+          return `${r.how === 'send' ? 'sent' : 'withdrew'} a card`
+        case 'decision':
+          return r.n === 1 ? 'imported decisions' : 'changed a decision follow-up'
+        case 'answer':
+        case 'closed':
+        case 'join':
+        case 'hub':
+        case 'vault':
+        case 'status':
+          return undefined
+      }
+    })()
+    if (what) rows.push({ at: r.at, by: r.by, what, id: r.id })
+  }
+  return rows.toSorted((a, b) => b.at.localeCompare(a.at)).slice(0, 100)
+}
+
 /** What list `next` changes from `list`, in words. */
 function changeOf(list: Members, next: Members) {
   const names = (l: Members) => l.members.map((m) => m.name)
@@ -1263,7 +1326,7 @@ async function writeDecision(host: ExtensionHost, d: DecisionView) {
 // ---------- actions ----------
 
 const personOnly = (ctx: ActionContext) => {
-  if (ctx.by.source !== 'person') throw new Error('Only a person shares a card with the circle or answers one: press the button yourself')
+  if (ctx.by.source !== 'person') throw new Error('Only a person changes what the circle shares or answers: press the button yourself')
 }
 
 /**
@@ -1425,6 +1488,10 @@ export const actions = {
   /** The team brief of this project's circle (see `Team`), or null before joining. Read-only; the hub reads it over HTTP. */
   async team(_args: unknown, ctx: ActionContext) {
     return (await team(ctx.host)) ?? null
+  },
+  /** The team's audit trail: the last 100 signed changes in words, newest first. Read-only. */
+  async activity(_args: unknown, ctx: ActionContext) {
+    return activity(ctx.host)
   },
   /**
    * `{ share? }` → `{ share, body, last? }`: this project's share switches (or `share` to try), the exact status body

@@ -22,7 +22,7 @@ import { openSettings, settingsSection } from '@/../../extensions/settings/ui.so
 import { cardMessageId, decidesText, PASSKEY_NEED, RULES, shortPicks } from './records.ts'
 import type { Answer, Passkey, PasskeyNeed, Release, Rule, Share as ShareSwitches, Status, StatusBody, StatusPart, Team, TeamRow } from './records.ts'
 import { CircleChanged } from './refs.ts'
-import type { CardView, DecisionView, Hub, Person, View } from './server.ts'
+import type { ActivityRow, CardView, DecisionView, Hub, Person, View } from './server.ts'
 
 const StateAction = actionRef<null, View>('circle', 'state')
 const ImageAction = actionRef<{ card: string; n: number }, { data: string; mimeType: string }>('circle', 'image')
@@ -69,6 +69,8 @@ const DecideAction = actionRef<{ ref: string; owner?: string; due?: string; stat
 const ImportAction = actionRef<{ path?: string }, { imported: number; found: number }>('circle', 'importDecisions')
 /** A person only: writes a decision into this project's repo through a branch and its lander. */
 const WriteAction = actionRef<{ ref: string }, { conversation: number }>('circle', 'writeToRepo')
+/** The team's audit trail, newest first. */
+const ActivityAction = actionRef<null, ActivityRow[]>('circle', 'activity')
 /** The team brief of this project's circle, or null before joining. */
 const TeamAction = actionRef<null, Team | null>('circle', 'team')
 type Preview = { share: ShareSwitches; body: StatusBody | null; last?: string; next?: string; live?: boolean }
@@ -1078,6 +1080,7 @@ function TeamSettings() {
         </section>
         <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
         <TeamBrief />
+        <Activity />
       </Show>
     </div>
   )
@@ -1152,6 +1155,25 @@ function TeamBrief() {
         </div>
       )}
     </Show>
+  )
+}
+
+/** Every signed change to the team, so nobody changes members, owners or devices unseen. */
+function Activity() {
+  const changes = useEvents({ events: [CircleChanged], limit: 1 })
+  const rows = useAction(ActivityAction, null, { conversation: ROOT, on: () => changes()?.[0]?.id, onError: keepLast })
+  return (
+    <details class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-activity>
+      <summary class="cursor-pointer px-3 py-2 font-medium">Activity <span class="font-mono text-[0.6875rem] text-muted-foreground">{rows.data()?.length ?? 0} signed changes</span></summary>
+      <For each={rows.data() ?? []}>
+        {(r) => (
+          <p class="border-t border-border/60 px-3 py-2" data-circle-activity-row>
+            <span class="font-medium">@{r.by}</span> {r.what}
+            <span class="block font-mono text-[0.6875rem] text-muted-foreground">{new Date(r.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+          </p>
+        )}
+      </For>
+    </details>
   )
 }
 

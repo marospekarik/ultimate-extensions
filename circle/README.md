@@ -42,6 +42,16 @@ rule you picked is met, with every answer in one input.
   **Write to repo** starts a conversation with its own worktree that commits `decisions/YYYY-MM-DD-<slug>.md` and
   submits it to the project's lander, which merges or opens a pull request as the project's settings say. **Import**
   reads a folder of decision pages (default `wiki/decisions`) and logs each page that still waits on a founder.
+- **Team status and brief (v0.6).** Settings → Team holds one switch per project: **Share this project's status**,
+  off by default. Under it: what waits on me, what landed and what I decided (on), and titles and the goal line (off,
+  because they can name clients). The box below shows the exact body the team gets; turning a switch on asks the
+  passkey, turning one off withdraws the status at once. A status is one sealed `status` record per member and
+  project, signed by the device key. It goes out at most once an hour and only when it changed; the relay keeps only
+  the newest one per member and project, in its own table outside the log, and drops it after 7 days or when the
+  member leaves. No model call. The **team brief** under it lists waits on me, waits on others (by person, with age),
+  landed and decided, with quiet projects folded; each row opens its card. **Activity** lists every signed change to
+  the team (approvals, removals, owners, devices, cards) from the verified log. Other extensions read the brief through
+  `CircleApi.team()` (`api.ts`); another project reads it over HTTP as the `circle/team` action.
 - **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token per group in
   `~/.ultimate/circle/token-<group>`. Both mode 0600, written atomically. A lock makes the keys once, even when
   several projects sign in at the same time. A damaged file stops circle with its path; it is never replaced.
