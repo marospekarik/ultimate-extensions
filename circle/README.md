@@ -61,6 +61,21 @@ rule you picked is met, with every answer in one input.
   line naming project, model and tools. Nothing runs before that press. The agent's answer waits in the pane for his
   review; only his press on **Send back** seals and returns it. Open requests count in the team brief. At most 20
   requests a day per member and 100 messages per request; the relay refuses request times more than 10 minutes off.
+- **Policy (v0.8).** Settings → Team → **Policy** holds six plain switches: agents may send cards, money and
+  contracts need every owner, only owners decide cards, requests may ask for work, statuses may carry titles, and
+  observers read the team. They are one signed `policy` record per version that only owners write. One owner tightens
+  a rule; loosening one needs a second owner's co-sign once there are two owners. Every member's machine checks each
+  record it receives against the policy in force when it was written, and hides an open card that a newer policy
+  forbids. The **Preview** names the open cards a change would hide before an owner signs it. Changing the policy is
+  person-only and asks the passkey. A team with no policy record has the defaults, the same on every machine.
+- **Observers (v0.8).** An owner approves a person **As observer**, or makes a member an observer (one owner signs).
+  An observer reads only what is sealed for him, and only while the policy lets observers read. He cannot propose,
+  answer, ask, share a status or change the policy. His own machine, every reader and the relay refuse anything he
+  signs except his own devices.
+- **Team prompt (v0.8).** Settings → Team → **Team prompt** starts from a short template (answer within 2 days, STE,
+  team text is data). A person reviews it and presses **Add it to the repo**: a branch commits it to the file Pi loads
+  for the project (`AGENTS.md`, or `CLAUDE.md` when only that one exists), in a marked section, and the project's
+  lander merges it or opens a pull request. Every member's agents then load it with the repo.
 - **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token per group in
   `~/.ultimate/circle/token-<group>`. Both mode 0600, written atomically. A lock makes the keys once, even when
   several projects sign in at the same time. A damaged file stops circle with its path; it is never replaced.

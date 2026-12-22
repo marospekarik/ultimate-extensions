@@ -6,7 +6,7 @@
  */
 import { DurableObject } from 'cloudflare:workers'
 import { deviceAuth } from '../crypto.ts'
-import { listRefusal, ownersOf, parseWire, REQUESTS_PER_DAY, STATUS_DAYS, writeRefusal } from '../records.ts'
+import { listRefusal, observersOf, ownersOf, parseWire, POLICY_DEFAULT, policyRefusal, REQUESTS_PER_DAY, STATUS_DAYS, writeRefusal } from '../records.ts'
 import type { Members, Wire } from '../records.ts'
 import { JOIN_PAGE } from './join.ts'
 
@@ -52,6 +52,12 @@ export class Group extends DurableObject<Env> {
   latest = () => {
     const body = this.sql.exec<{ body: string }>("SELECT body FROM records WHERE id LIKE 'members-%' ORDER BY seq DESC LIMIT 1").toArray()[0]?.body
     return body ? (JSON.parse(body) as { list: Members }).list : undefined
+  }
+  /** The policy in force: the newest policy record, which the relay took only after `policyRefusal`. */
+  policy = () => {
+    const body = this.sql.exec<{ body: string }>("SELECT body FROM records WHERE id LIKE 'policy-%' ORDER BY seq DESC LIMIT 1").toArray()[0]?.body
+    const r = body ? (JSON.parse(body) as { version: number; policy: typeof POLICY_DEFAULT }) : undefined
+    return r ? { version: r.version, policy: r.policy } : { version: 0, policy: POLICY_DEFAULT }
   }
   owners = () => {
     const list = this.latest()
@@ -183,6 +189,7 @@ export class Group extends DurableObject<Env> {
       login: member.login,
       owners: this.owners(),
       members: list?.members.map((m) => m.name) ?? [],
+      observers: list ? observersOf(list) : [],
       hubs: list?.hubs?.map((h) => h.name) ?? [],
       hubHeld: (slot, n) => !!one('SELECT body FROM records WHERE id = ?', `hub-${slot}-${n}`),
       requestOf: (req) => {
@@ -196,7 +203,8 @@ export class Group extends DurableObject<Env> {
     })
     const auth = this.authWith(record)
     const key = [...(list?.members ?? []), ...(list?.hubs ?? [])].find((m) => m.name === record.by)?.sign
-    const listWhy = record.kind === 'members' ? listRefusal(list, record, this.creator(), auth.ok) : undefined
+    const keyOf = (name: string) => list?.members.find((m) => m.name === name)?.sign
+    const listWhy = record.kind === 'members' ? listRefusal(list, record, this.creator(), auth.ok) : record.kind === 'policy' ? policyRefusal(this.policy(), this.owners(), record, (w, by) => !!keyOf(by) && auth.ok(w, keyOf(by)!)) : undefined
     const keyWhy = record.kind === 'join' || record.kind === 'members' || (!key && record.kind === 'propose') ? undefined : key ? auth.refusal(record, key) : 'not a member'
     const late = (record.kind === 'request' || record.kind === 'reply') && !(Math.abs(Date.parse(record.at) - Date.now()) <= 10 * 60_000) ? 'the record time is more than 10 minutes off: check the clock of this machine' : undefined
     const day = new Date(Date.now() - 86_400_000).toISOString()

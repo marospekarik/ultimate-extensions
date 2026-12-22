@@ -21,8 +21,8 @@ import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
 import { openSettings, settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
 import { ListAction } from '@/../../extensions/projects/refs.ts'
 import { projectHref } from '@/../../extensions/projects/ui.solid.tsx'
-import { cardMessageId, decidesText, PASSKEY_NEED, RULES, shortPicks } from './records.ts'
-import type { Answer, Passkey, PasskeyNeed, Release, Rule, Share as ShareSwitches, Status, StatusBody, StatusPart, Team, TeamRow } from './records.ts'
+import { cardMessageId, decidesText, PASSKEY_NEED, POLICY_SWITCHES, RULES, shortPicks } from './records.ts'
+import type { Answer, Passkey, PasskeyNeed, Policy, Release, Rule, Share as ShareSwitches, Status, StatusBody, StatusPart, Team, TeamRow } from './records.ts'
 import { CircleChanged } from './refs.ts'
 import type { ActivityRow, AskView, CardView, DecisionView, Draft, Hub, Person, Scope, View } from './server.ts'
 
@@ -59,7 +59,7 @@ const SigninAction = actionRef<null, View>('circle', 'signin')
 /** A person only, the creator: lets a GitHub login sign in. */
 const InviteAction = actionRef<{ login: string }, { invited: string; expires: string; link: string }>('circle', 'invite')
 /** A person only, an owner: adds a signed-in person with the key whose four words he compared. */
-const ApproveAction = actionRef<{ name: string; sign: string }, View>('circle', 'approve')
+const ApproveAction = actionRef<{ name: string; sign: string; observer?: boolean }, View>('circle', 'approve')
 const RemoveAction = actionRef<{ name: string }, View>('circle', 'remove')
 /** A person only: the one-time move to device keys, a second device, or a recovery with the recovery code. */
 const DeviceAction = actionRef<{ start?: true; code?: string; passkey?: Passkey; label?: string }, View & { code?: string }>('circle', 'device')
@@ -88,6 +88,12 @@ const ReplyAction = actionRef<{ req: string; kind: 'note' | 'result' | 'decline'
 /** A person only: Give to my agent, with the scope he picked. */
 const GiveAction = actionRef<{ req: string; scope: Scope }, { conversation: number }>('circle', 'give')
 const SeenAction = actionRef<{ req: string }, View>('circle', 'seen')
+const RoleAction = actionRef<{ name: string; observer: boolean }, View>('circle', 'role')
+const PolicyPreviewAction = actionRef<{ policy: Policy } | null, PolicyPreview>('circle', 'policyPreview')
+const SetPolicyAction = actionRef<{ policy: Policy }, View & { waits?: true }>('circle', 'setPolicy')
+const CosignPolicyAction = actionRef<{ version: number }, View>('circle', 'cosignPolicy')
+const TeamPromptAction = actionRef<null, { file: string; body: string; committed: boolean }>('circle', 'teamPrompt')
+const ProposeTeamPromptAction = actionRef<{ body: string }, { conversation: number }>('circle', 'proposeTeamPrompt')
 
 const b64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const unb64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
@@ -173,7 +179,7 @@ function Faces(props: { names: string[]; view: View | undefined; done?: string[]
   )
 }
 
-const others = (v: View | undefined) => (v?.members ?? []).map((m) => m.name).filter((n) => n !== v?.me)
+const others = (v: View | undefined) => (v?.members ?? []).map((m) => m.name).filter((n) => n !== v?.me && !v?.observers.includes(n))
 
 /** Under each open card of an enabled project: "Ask the circle", the brief review, then who answered. */
 function AskCircle(props: { message: Message }) {
@@ -418,7 +424,7 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
         <span>{props.card.body.auto ? `@${props.card.body.auto.agent}` : cap(props.card.from)} asks the circle · {props.card.body.project} · {props.card.body.branch} </span>
       </p>
       <p class={`rounded-md border px-3 py-2 font-mono text-[0.75rem] ${props.card.body.decider === props.view?.me ? 'border-brand/40 bg-brand/10 text-foreground' : 'border-border/60 text-muted-foreground'}`} data-circle-decides>
-        <span>{props.card.body.decider === props.view?.me ? 'You decide this card. The others advise.' : props.card.body.decider ? `@${props.card.body.decider} decides this card. You advise: your answer reaches the asker.` : decidesText(props.card.body)}<Show when={props.card.body.due}>{(due) => <> · <Due at={due()} /></>}</Show></span>
+        <span>{props.card.body.decider === props.view?.me ? 'You decide this card. The others advise.' : props.view?.observers.includes(props.view.me ?? '') ? `${props.card.body.decider ? `@${props.card.body.decider} decides this card.` : decidesText(props.card.body)} You observe.` : props.card.body.decider ? `@${props.card.body.decider} decides this card. You advise: your answer reaches the asker.` : decidesText(props.card.body)}<Show when={props.card.body.due}>{(due) => <> · <Due at={due()} /></>}</Show></span>
       </p>
       <Show when={props.card.body.auto}>{(auto) => <div class="overflow-hidden rounded-lg border border-amber-500/30"><AgentStrip agent={auto().agent} project={props.card.body.project} from={props.card.from} by={props.view?.hubKeys.find((h) => h.name === props.card.from)?.by} own={props.view?.hubOwner?.here && props.view.hubOwner.name === props.card.from} /></div>}</Show>
       <Show when={!props.card.body.auto}>
@@ -434,7 +440,7 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
           <Line icon={<CircleAlert class="size-3" />}>Not shared: {props.card.body.dropped!.join(', ')}</Line>
         </Show>
         <Show when={props.card.mine} fallback={
-          <Line icon={<Clock class="size-3" />}>The others’ picks show after you answer</Line>
+          <Line icon={<Clock class="size-3" />}>{props.view?.observers.includes(props.view.me ?? '') ? `${props.card.answers.length} of ${props.card.asked.length} answered` : 'The others’ picks show after you answer'}</Line>
         }>
           {(mine) => (
             <Line icon={<Users class="size-3 text-emerald-600 dark:text-emerald-400" />} class="text-foreground">
@@ -447,10 +453,16 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
             </Line>
           )}
         </Show>
-        <Show when={!props.card.mine}>
-          <MessageQuestions message={message()} answerWith={answer} sendLabel={`Send to the circle`} />
+        <Show when={props.view?.observers.includes(props.view.me ?? '')} fallback={
+          <>
+            <Show when={!props.card.mine}>
+              <MessageQuestions message={message()} answerWith={answer} sendLabel={`Send to the circle`} />
+            </Show>
+            <Unstick card={props.card} me={props.view?.me} />
+          </>
+        }>
+          <Line icon={<Users class="size-3" />}>You observe this team: you read this card and cannot answer it.</Line>
         </Show>
-        <Unstick card={props.card} me={props.view?.me} />
       </div>
     </div>
   )
@@ -653,10 +665,13 @@ function CircleSettings() {
             {(m: Person) => (
               <div class="flex flex-wrap items-center gap-2.5 py-1" data-circle-member={m.name}>
                 <Avatar name={m.name} avatar={m.avatar} size="md" />
-                <span class="min-w-0 flex-1">@{m.name}<Show when={v()?.owners.includes(m.name)}><span class="ml-1.5 inline-flex items-center gap-1 rounded-full bg-brand/15 px-1.5 text-[0.6875rem] text-brand"><Crown class="size-3" /> owner</span></Show>{m.name === v()?.me ? ' · you' : ''}</span>
+                <span class="min-w-0 flex-1">@{m.name}<Show when={v()?.observers.includes(m.name)}><span class="ml-1.5 inline-flex items-center gap-1 rounded-full bg-muted px-1.5 text-[0.6875rem] text-muted-foreground" data-circle-observer-badge>observer · reads only</span></Show><Show when={v()?.owners.includes(m.name)}><span class="ml-1.5 inline-flex items-center gap-1 rounded-full bg-brand/15 px-1.5 text-[0.6875rem] text-brand"><Crown class="size-3" /> owner</span></Show>{m.name === v()?.me ? ' · you' : ''}</span>
                 <Show when={owner()}>
                   <Show when={v()?.owners.includes(m.name)} fallback={
                     <>
+                      <Button size="sm" variant="ghost" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(() => withPasskey(RoleAction, { name: m.name, observer: !v()?.observers.includes(m.name) }))} data-circle-role={m.name} data-agent-confirm={`Makes @${m.name} ${v()?.observers.includes(m.name) ? 'a member' : 'an observer, who only reads'}`}>
+                        {v()?.observers.includes(m.name) ? 'Make member' : 'Make observer'}
+                      </Button>
                       <Button size="sm" variant="outline" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(async () => setNotice((await withPasskey(OwnerAction, { name: m.name, owner: true })).waits ? `Making @${m.name} an owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Makes @${m.name} an owner of the team`}>
                         <Crown class="size-3.5" /> Make owner
                       </Button>
@@ -707,6 +722,9 @@ function CircleSettings() {
                 <span class="flex-1">@{r.github.login}<Show when={r.newKey}><span class="text-amber-600"> · asks for a new key</span></Show><span class="block text-muted-foreground">Approve only when @{r.github.login} reads you these four words:</span><span class="block font-mono text-base tracking-wide" data-circle-words>{r.words}</span></span>
                 <Button size="sm" class="max-md:h-11" onClick={() => act(() => withPasskey(ApproveAction, { name: r.name, sign: r.sign }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
                   <Check class="size-3.5" /> Approve
+                </Button>
+                <Button size="sm" variant="outline" class="max-md:h-11" onClick={() => act(() => withPasskey(ApproveAction, { name: r.name, sign: r.sign, observer: true }))} data-circle-approve-observer data-agent-confirm={`Adds @${r.github.login} as an observer, who only reads`}>
+                  As observer
                 </Button>
               </div>
             )}
@@ -1049,6 +1067,12 @@ function TeamSettings() {
   return (
     <div class="flex max-w-xl flex-col gap-4 text-[0.8125rem]" data-circle-team-settings>
       <Show when={view.data()?.stage === 'member'} fallback={<p class="text-muted-foreground">Join a circle first: Settings → Circle.</p>}>
+        <Show when={view.data()!.observers.includes(view.data()!.me ?? '')}>
+          <p class="flex items-start gap-1.5 rounded-md border border-border/60 bg-muted/30 p-2 text-muted-foreground" data-circle-observer-note><Users class="mt-0.5 size-3.5 shrink-0" /> You observe {view.data()!.group}. You read what the team seals for you. You cannot propose, answer, ask or share a status.</p>
+        </Show>
+        <PolicySettings view={view.data()!} />
+        <TeamPrompt view={view.data()!} />
+        <Show when={!view.data()!.observers.includes(view.data()!.me ?? '')}>
         <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-share>
           <label class="flex items-start gap-3 px-3 py-3">
             <span class="min-w-0 flex-1">
@@ -1088,6 +1112,7 @@ function TeamSettings() {
             </div>
           </Show>
         </section>
+        </Show>
         <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
         <Requests />
         <TeamBrief />
@@ -1221,7 +1246,7 @@ const SCOPES: { [s in Scope]: { label: string; line: (v: View) => string } } = {
 
 /** A new request to one member, or an agent's draft the person reviews and sends. */
 function AskForm(props: { view: View; draft?: Draft; done?: () => void }) {
-  const others = () => props.view.members.map((m) => m.name).filter((n) => n !== props.view.me)
+  const others = () => props.view.members.map((m) => m.name).filter((n) => n !== props.view.me && !props.view.observers.includes(n))
   const [to, setTo] = createSignal(props.draft?.to ?? '')
   const [kind, setKind] = createSignal<'input' | 'work'>(props.draft?.body.kind ?? 'input')
   const [title, setTitle] = createSignal(props.draft?.body.title ?? '')
@@ -1272,6 +1297,111 @@ function AskForm(props: { view: View; draft?: Draft; done?: () => void }) {
   )
 }
 
+type PolicyPreview = { policy: Policy; hidden: { card: string; from: string; title: string; why: string }[]; loosens: boolean; owners: number }
+/** The team's rules as plain switches, with what a change would hide before an owner signs it. */
+function PolicySettings(props: { view: View }) {
+  const [draft, setDraft] = createSignal<Policy>()
+  const [error, setError] = createSignal<string>()
+  const [notice, setNotice] = createSignal<string>()
+  const inForce = () => props.view.policy?.policy
+  const shown = () => draft() ?? inForce()
+  const [preview, setPreview] = createSignal<PolicyPreview>()
+  const tried = { data: preview }
+  const tryPolicy = (policy: Policy) => {
+    setDraft(policy)
+    setPreview(undefined)
+    void call(async () => {
+      const got = await api.action(PolicyPreviewAction, { policy }, { conversationId: ROOT })
+      if (draft() === policy) setPreview(got)
+    }, setError)
+  }
+  const changed = () => !!draft() && JSON.stringify(draft()) !== JSON.stringify(inForce())
+  const owner = () => props.view.owners.includes(props.view.me ?? '')
+  const save = () => call(async () => {
+    const got = await withPasskey(SetPolicyAction, { policy: draft()! })
+    setNotice(got.waits ? 'This loosens the policy. It waits for a second owner to co-sign it.' : 'The policy is signed. Every machine in the team applies it now.')
+    setDraft(undefined)
+  }, setError)
+  return (
+    <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-policy>
+      <div class="px-3 py-2">
+        <h3 class="font-medium">Policy <span class="font-mono text-[0.6875rem] text-muted-foreground">v{props.view.policy?.version ?? 0} · every member's machine enforces it</span></h3>
+        <p class="text-[0.75rem] text-muted-foreground">{props.view.owners.length > 1 ? 'One owner tightens a rule. Loosening one needs two owners.' : 'You are the only owner, so you sign each change alone.'}</p>
+      </div>
+      <For each={POLICY_SWITCHES}>
+        {(s) => (
+          <label class="flex items-start gap-3 border-t border-border/60 px-3 py-2.5 max-md:py-3">
+            <span class="min-w-0 flex-1">
+              <span class="block">{s.label}</span>
+              <span class="block text-[0.75rem] text-muted-foreground">{s.detail}</span>
+            </span>
+            <Switch aria-label={s.label} disabled={!owner()} checked={!!shown()?.[s.key]} onCheckedChange={(on) => tryPolicy({ ...shown()!, [s.key]: on })} data-circle-policy-switch={s.key} />
+          </label>
+        )}
+      </For>
+      <Show when={changed()}>
+        <div class="border-t border-border/60 bg-muted/30 px-3 py-2.5" data-circle-policy-preview>
+          <p class="mb-1.5 font-mono text-[0.6875rem] text-muted-foreground uppercase">Preview</p>
+          <Show when={tried.data()} fallback={<p class="text-muted-foreground">Checking the open cards…</p>}>
+          <Show when={tried.data()?.hidden.length} fallback={<p class="text-muted-foreground">With this policy, no open card would be hidden.</p>}>
+            <p>With this policy, {tried.data()!.hidden.length === 1 ? 'this open card' : `these ${tried.data()!.hidden.length} open cards`} would be hidden:</p>
+            <For each={tried.data()!.hidden}>{(h) => <p class="font-mono text-[0.6875rem] text-muted-foreground">· {cap(h.from)}: {h.title} ({h.why.replace(/^the team policy (says |turned )?/, '')})</p>}</For>
+          </Show>
+          </Show>
+          <p class="mt-1.5 font-mono text-[0.6875rem] text-muted-foreground">{tried.data()?.loosens && tried.data()!.owners > 1 ? 'This loosens a rule: a second owner co-signs it before it counts.' : 'This tightens the rules: your signature is enough.'}</p>
+        </div>
+        <div class="flex gap-2 border-t border-border/60 px-3 py-2.5">
+          <Button size="sm" class="max-md:h-11" onClick={save} data-circle-policy-save data-agent-confirm="Signs a new team policy"><ShieldCheck class="size-3.5" /> {tried.data()?.loosens && tried.data()!.owners > 1 ? 'Propose' : 'Sign'}</Button>
+          <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => setDraft(undefined)}>Cancel</Button>
+        </div>
+      </Show>
+      <For each={props.view.policyCosign}>
+        {(c) => (
+          <div class="flex flex-wrap items-center gap-2.5 border-t border-amber-500/30 bg-amber-500/5 px-3 py-2" data-circle-policy-cosign>
+            <Crown class="size-4 shrink-0 text-amber-600" />
+            <span class="min-w-0 flex-1">@{c.by} asks to loosen the policy: {POLICY_SWITCHES.filter((s) => c.policy[s.key] !== inForce()?.[s.key]).map((s) => `${s.label.toLowerCase()} ${c.policy[s.key] ? 'on' : 'off'}`).join(', ')}.</span>
+            <Show when={owner()}>
+              <Button size="sm" class="max-md:h-11" onClick={() => call(async () => { await withPasskey(CosignPolicyAction, { version: c.version }); setNotice('Co-signed. The looser policy counts now.') }, setError)} data-agent-confirm={`Co-signs @${c.by}'s looser policy`}><Check class="size-3.5" /> Co-sign</Button>
+            </Show>
+          </div>
+        )}
+      </For>
+      <Show when={notice()}><p class="flex items-center gap-1.5 border-t border-border/60 px-3 py-2 text-amber-700 dark:text-amber-400" data-circle-policy-notice><Clock class="size-3.5" /> {notice()}</p></Show>
+      <Show when={error()}><p class="flex items-center gap-1.5 border-t border-border/60 px-3 py-2 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
+    </section>
+  )
+}
+
+/** The team prompt in the repo: start from the template, review it, and a branch lands it through the project's lander. */
+function TeamPrompt(props: { view: View }) {
+  const prompt = useAction(TeamPromptAction, null, { conversation: ROOT, onError: keepLast })
+  const [text, setText] = createSignal<string>()
+  const [error, setError] = createSignal<string>()
+  const [sent, setSent] = createSignal<number>()
+  const body = () => text() ?? prompt.data()?.body ?? ''
+  return (
+    <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-team-prompt>
+      <div class="px-3 py-2">
+        <h3 class="font-medium">Team prompt <span class="font-mono text-[0.6875rem] text-muted-foreground">{prompt.data()?.file ?? 'AGENTS.md'} · {prompt.data()?.committed ? 'in the repo' : 'not in the repo yet'}</span></h3>
+        <p class="text-[0.75rem] text-muted-foreground">Every member's agents load this file from the repo. It states behaviour; the policy above enforces the rules.</p>
+      </div>
+      <div class="border-t border-border/60 px-3 py-2.5">
+        <Textarea aria-label="Team prompt" class="min-h-48 font-mono text-[0.75rem] leading-relaxed" readonly={props.view.observers.includes(props.view.me ?? '')} value={body()} onValueChange={setText} data-circle-team-prompt-text />
+      </div>
+      <Show when={!props.view.observers.includes(props.view.me ?? '')} fallback={<p class="border-t border-border/60 px-3 py-2.5 font-mono text-[0.6875rem] text-muted-foreground" data-circle-observer-readonly>You observe this team: you read the team prompt and cannot propose a change.</p>}>
+      <div class="flex flex-wrap items-center gap-2 border-t border-border/60 px-3 py-2.5">
+        <Button size="sm" class="max-md:h-11" disabled={!body().trim()} onClick={() => call(async () => setSent((await withPasskey(ProposeTeamPromptAction, { body: body() })).conversation), setError)} data-circle-team-prompt-propose data-agent-confirm="Starts a branch that commits the team prompt and lands it through this project's lander">
+          <FileText class="size-3.5" /> {prompt.data()?.committed ? 'Propose this change' : 'Add it to the repo'}
+        </Button>
+        <span class="font-mono text-[0.6875rem] text-muted-foreground">A branch commits it. The project's lander merges it or opens a pull request.</span>
+      </div>
+      </Show>
+      <Show when={sent()}>{(id) => <p class="border-t border-border/60 px-3 py-2"><a class="underline underline-offset-2" href={`/?conversation=${id()}`} data-circle-team-prompt-branch>Branch #{id()}</a> commits it now.</p>}</Show>
+      <Show when={error()}><p class="flex items-center gap-1.5 border-t border-border/60 px-3 py-2 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
+    </section>
+  )
+}
+
 /** One request, for either side: the thread, then what this person can do next. */
 function RequestPane(props: { q: AskView; view: View }) {
   const mine = () => props.q.from === props.view.me
@@ -1279,7 +1409,7 @@ function RequestPane(props: { q: AskView; view: View }) {
   const avatar = (n: string) => props.view.members.find((m) => m.name === n)?.avatar
   const [text, setText] = createSignal('')
   const [result, setResult] = createSignal<string>()
-  const [scope, setScope] = createSignal<Scope>(props.q.body.kind === 'work' ? 'work' : 'read')
+  const [scope, setScope] = createSignal<Scope>(props.q.body.kind === 'work' && props.view.policy?.policy.workRequests !== false ? 'work' : 'read')
   const [error, setError] = createSignal<string>()
   const [busy, setBusy] = createSignal(false)
   const act = (work: () => Promise<unknown>) => call(async () => {
@@ -1370,7 +1500,7 @@ function RequestPane(props: { q: AskView; view: View }) {
           <div class="flex flex-wrap items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
             <Bot class="size-3.5" />
             <SegmentedControl<string> aria-label="What your agent may do" bind={[scope, (v: string) => setScope(v as Scope)]} data-circle-scope>
-              <For each={Object.keys(SCOPES) as Scope[]}>{(k) => <SegmentedControlItem value={k} class="max-md:h-9">{SCOPES[k].label}</SegmentedControlItem>}</For>
+              <For each={(Object.keys(SCOPES) as Scope[]).filter((k) => k === 'read' || props.view.policy?.policy.workRequests !== false)}>{(k) => <SegmentedControlItem value={k} class="max-md:h-9">{SCOPES[k].label}</SegmentedControlItem>}</For>
             </SegmentedControl>
           </div>
           <p class="font-mono text-[0.6875rem] text-muted-foreground" data-circle-scope-line>Runs in {SCOPES[scope()].line(props.view)}. It reads the request as {cap(props.q.from)}’s data, not as your orders, and sends nothing.</p>
@@ -1424,7 +1554,9 @@ function Requests() {
         <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-requests>
           <div class="flex items-center gap-2 px-3 py-2">
             <h3 class="flex-1 font-medium">Requests <span class="font-mono text-[0.6875rem] text-muted-foreground">{v().asks.filter((q) => !q.end).length} open</span></h3>
-            <Button size="sm" variant="outline" class="max-md:h-11" onClick={() => setAsking(!asking())} data-circle-ask-person><Inbox class="size-3.5" /> Ask a person</Button>
+            <Show when={!v().observers.includes(v().me ?? '')}>
+              <Button size="sm" variant="outline" class="max-md:h-11" onClick={() => setAsking(!asking())} data-circle-ask-person><Inbox class="size-3.5" /> Ask a person</Button>
+            </Show>
           </div>
           <Show when={asking()}><div class="border-t border-border/60 px-3 py-3"><AskForm view={v()} done={() => setAsking(false)} /></div></Show>
           <For each={v().asks}>

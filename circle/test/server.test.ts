@@ -567,3 +567,163 @@ test('a circle.json from 0.6 (no asks, no drafts) still gives the view and takes
   assert.equal((await actions.state(undefined, ctx())).asks.length, 1)
   assert.equal((await actions.ask({ to: 'vavo', kind: 'input', title: 'Hi', text: '' }, ctx())).sent, true)
 })
+
+const teamList = (version: number, extra: object, names: [string, Keys][] = [['maros', me], ['vavo', vavo]]) =>
+  signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: 'maros', at: `2026-12-20T00:00:0${version}Z`, list: { version, creator: 'maros', members: names.map(([name, k]) => ({ name, sign: k.sign, box: k.box })), ...extra } }, me)
+const POLICY = { agentCards: true, money: true, ownerDecides: false, workRequests: true, statusTitles: true, observers: false }
+
+test('with two owners, one owner tightens the policy alone; his looser policy only waits until the other owner co-signs it', async () => {
+  const v2 = teamList(2, { owners: ['maros', 'vavo'] })
+  records().set(v2.id, v2)
+  await assert.rejects(actions.setPolicy({ policy: { ...POLICY, agentCards: false } }, agent()), /Only a person/)
+  let view = await actions.setPolicy({ policy: { ...POLICY, agentCards: false } }, ctx())
+  assert.equal(view.policy?.version, 1)
+  assert.equal(view.policy?.policy.agentCards, false)
+  view = await actions.setPolicy({ policy: POLICY }, ctx())
+  assert.equal(view.waits, true)
+  assert.equal(view.policy?.policy.agentCards, false, 'one owner alone does not loosen it')
+  const proposal = posted().at(-1) as Extract<Wire, { kind: 'propose-policy' }>
+  assert.equal(proposal.kind, 'propose-policy')
+  const alone = signWire<Extract<Wire, { kind: 'policy' }>>({ v: 1, kind: 'policy', group: 'g', by: 'maros', at: stamp(), version: 2, policy: POLICY, proposal }, me)
+  records().set(alone.id, alone)
+  view = await actions.state(undefined, ctx())
+  assert.equal(view.policy?.version, 1, 'a policy that carries only its own writer\'s proposal is refused')
+  assert.ok(view.refused.some((r) => r.id === 'policy-2' && /second owner/.test(r.why)))
+  records().delete(alone.id)
+  const cosigned = signWire<Extract<Wire, { kind: 'policy' }>>({ v: 1, kind: 'policy', group: 'g', by: 'vavo', at: stamp(), version: 2, policy: POLICY, proposal }, vavo)
+  records().set(cosigned.id, cosigned)
+  view = await actions.state(undefined, ctx())
+  assert.equal(view.policy?.version, 2)
+  assert.equal(view.policy?.policy.agentCards, true)
+})
+
+test('the policy preview names the open cards a tighter policy would hide; signing it hides them on every reader, and an agent cannot try one', async () => {
+  const tom = newKeys()
+  const v2 = teamList(2, {}, [['maros', me], ['vavo', vavo], ['tom', tom]])
+  records().set(v2.id, v2)
+  const body = { project: 'proj', branch: '#1', text: 'Hire the designer?', questions, picks: [], brief: 'b', rule: 'all' }
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: stamp(), card: 'c-tom', rev: 1, to: ['maros', 'tom'], decider: 'tom', seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }, { name: 'tom', sign: tom.sign, box: tom.box }], aadOf('g', 'share-c-tom-1')) }, vavo)
+  records().set(share.id, share)
+  const tighter = { ...POLICY, ownerDecides: true }
+  const preview = await actions.policyPreview({ policy: tighter }, ctx())
+  assert.deepEqual(preview.hidden.map((h) => [h.card, h.title]), [['c-tom', 'Hire the designer?']])
+  assert.equal(preview.loosens, false)
+  assert.deepEqual((await actions.policyPreview({ policy: tighter }, agent())).policy, POLICY, 'an agent gets the policy in force, not a trial')
+  assert.equal((await actions.state(undefined, ctx())).incoming.length, 1)
+  await actions.setPolicy({ policy: tighter }, ctx())
+  const view = await actions.state(undefined, ctx())
+  assert.equal(view.incoming.length, 0)
+  assert.ok(view.refused.some((r) => r.id === 'share-c-tom-1' && /only an owner decides/.test(r.why)))
+})
+
+test('an observer reads a card sealed for him once the policy allows it, and changes nothing: his own machine refuses and so does every reader', async () => {
+  const ivo = newKeys()
+  const v2 = teamList(2, { observers: ['ivo'] }, [['maros', me], ['vavo', vavo], ['ivo', ivo]])
+  records().set(v2.id, v2)
+  const open = signWire<Extract<Wire, { kind: 'policy' }>>({ v: 1, kind: 'policy', group: 'g', by: 'maros', at: stamp(), version: 1, policy: { ...POLICY, observers: true } }, me)
+  records().set(open.id, open)
+  const body = { project: 'proj', branch: '#1', text: 'Price change?', questions, picks: [], brief: 'b', rule: 'all' }
+  const readers = [['maros', me], ['vavo', vavo], ['ivo', ivo]].map(([name, k]) => ({ name: name as string, sign: (k as Keys).sign, box: (k as Keys).box }))
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'maros', at: stamp(), card: 'c-obs', rev: 1, to: ['vavo'], decider: 'vavo', seal: seal([Buffer.from(JSON.stringify(body))], readers, aadOf('g', 'share-c-obs-1')) }, me)
+  records().set(share.id, share)
+  const fromIvo = signWire<Extract<Wire, { kind: 'answer' }>>({ v: 1, kind: 'answer', group: 'g', by: 'ivo', at: stamp(), card: 'c-obs', rev: 1, seal: seal([Buffer.from(JSON.stringify({ answers: [] }))], readers, aadOf('g', 'answer-c-obs-1-ivo')) }, ivo)
+  records().set(fromIvo.id, fromIvo)
+  assert.ok((await actions.state(undefined, ctx())).refused.some((r) => r.id === fromIvo.id && /observes the team/.test(r.why)), 'a reader refuses what an observer signed')
+  await writeFile(join(dir, '.ultimate/circle/keys.json'), JSON.stringify(ivo))
+  const path = join(dir, '.ultimate/settings.json')
+  const all = JSON.parse(await readFile(path, 'utf8'))
+  all.circle.groups.g.me = 'ivo'
+  await writeFile(path, JSON.stringify(all))
+  const view = await actions.state(undefined, ctx())
+  assert.deepEqual(view.incoming.map((c) => [c.card, c.body.text]), [['c-obs', 'Price change?']])
+  relay.posted.length = 0
+  await assert.rejects(actions.answer({ card: 'c-obs', answers: [{ question: 'Which?', answer: 'A' }] }, ctx()), /not shared with you|observe this team/)
+  await assert.rejects(actions.ask({ to: 'vavo', kind: 'input', title: 'Hi', text: 'x' }, ctx()), /observe this team/)
+  await assert.rejects(actions.setPolicy({ policy: POLICY }, ctx()), /Only an owner/)
+  await assert.rejects(actions.proposeTeamPrompt({ body: 'Be nice.' }, ctx()), /observe this team/)
+  await assert.rejects(actions.release({ card: 'c-obs', how: 'withdraw' }, ctx()), /observe this team/)
+  assert.ok(!relay.posted.some((p) => p.includes('/records')), 'nothing left his machine')
+})
+
+test('a record sealed for an observer while the policy kept observers out is refused, also after the policy opens later', async () => {
+  const ivo = newKeys()
+  const v2 = teamList(2, { observers: ['ivo'] }, [['maros', me], ['vavo', vavo], ['ivo', ivo]])
+  records().set(v2.id, v2)
+  const readers = [['maros', me], ['vavo', vavo], ['ivo', ivo]].map(([name, k]) => ({ name: name as string, sign: (k as Keys).sign, box: (k as Keys).box }))
+  const body = { project: 'proj', branch: '#1', text: 'Leak?', questions, picks: [], brief: 'b', rule: 'all' }
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: stamp(), card: 'c-leak', rev: 1, to: ['maros'], seal: seal([Buffer.from(JSON.stringify(body))], readers, aadOf('g', 'share-c-leak-1')) }, vavo)
+  records().set(share.id, share)
+  const open = signWire<Extract<Wire, { kind: 'policy' }>>({ v: 1, kind: 'policy', group: 'g', by: 'maros', at: stamp(), version: 1, policy: { ...POLICY, observers: true } }, me)
+  records().set(open.id, open)
+  const view = await actions.state(undefined, ctx())
+  assert.equal(view.incoming.length, 0)
+  assert.ok(view.refused.some((r) => r.id === 'share-c-leak-1' && /sealed for an observer/.test(r.why)))
+})
+
+test('a state kept from 0.7 (no policy version) still works after a hot reload, and a record from a writer who saw a newer policy flags the relay', async () => {
+  const state = host.resource('circle.state', () => undefined) as unknown as { pv?: number }
+  delete state.pv
+  let view = await actions.state(undefined, ctx())
+  assert.equal(view.policy?.version, 0)
+  assert.deepEqual(view.policy?.policy, POLICY, 'no policy record means the default, the same on every machine')
+  vavoAsks('r-pv')
+  const w = records().get('request-r-pv') as Extract<Wire, { kind: 'request' }>
+  const ahead = signWire<Extract<Wire, { kind: 'request' }>>({ ...w, head: { seq: 0, hash: '', mv: 1, pv: 3 } } as never, vavo)
+  records().set(ahead.id, ahead)
+  view = await actions.state(undefined, ctx())
+  assert.ok(view.setup.some((l) => /withholding/.test(l)))
+})
+
+test('removing an observer drops him from the observers too, so the next member list stays valid', async () => {
+  const ivo = newKeys()
+  records().set('members-2', teamList(2, { observers: ['ivo'] }, [['maros', me], ['vavo', vavo], ['ivo', ivo]]))
+  const view = await actions.remove({ name: 'ivo' }, ctx())
+  assert.deepEqual(view.members.map((m) => m.name), ['maros', 'vavo'])
+  assert.deepEqual(view.observers, [])
+})
+
+test('a request time that fits the pattern but is no real time is not a record, so it cannot throw in every reader', async () => {
+  vavoAsks('r-ok')
+  const bad = signWire<Extract<Wire, { kind: 'request' }>>({ ...(records().get('request-r-ok') as Extract<Wire, { kind: 'request' }>), at: '2026-99-99T99:99:99Z' } as never, vavo)
+  assert.equal(parseWire(JSON.stringify(bad)), undefined)
+  records().set('request-r-ok', bad)
+  assert.equal((await actions.state(undefined, ctx())).stage, 'member', 'the view still loads')
+})
+
+test('an agent learns nothing the policy hides: no hidden card titles from the policy preview, no titles from the status preview', async () => {
+  const tom = newKeys()
+  records().set('members-2', teamList(2, {}, [['maros', me], ['vavo', vavo], ['tom', tom]]))
+  const body = { project: 'proj', branch: '#1', text: 'Acme Corp price?', questions, picks: [], brief: 'b', rule: 'all' }
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: stamp(), card: 'c-acme', rev: 1, to: ['maros', 'tom'], decider: 'tom', seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], aadOf('g', 'share-c-acme-1')) }, vavo)
+  records().set(share.id, share)
+  const tighter = { policy: { ...POLICY, ownerDecides: true } }
+  assert.deepEqual((await actions.policyPreview(tighter, agent())).hidden, [])
+  assert.equal((await actions.policyPreview(tighter, ctx())).hidden.length, 1)
+  await actions.setPolicy({ policy: { ...POLICY, ownerDecides: true, statusTitles: false } }, ctx())
+  assert.deepEqual((await actions.policyPreview(tighter, ctx())).hidden, [], 'a card the policy in force hides already is not news')
+  goals = [{ text: 'Close the Acme Corp deal' }]
+  const all = { on: true, waits: true, landed: true, decided: true, titles: true, goal: true }
+  const path = join(dir, '.ultimate/settings.json')
+  const s = JSON.parse(await readFile(path, 'utf8'))
+  s.circle.groups.g.share = { proj: all }
+  await writeFile(path, JSON.stringify(s))
+  for (const c of [agent(), ctx()]) {
+    const got = await actions.statusPreview({ share: all }, c)
+    assert.equal(got.body?.goal, undefined)
+    assert.ok(!JSON.stringify(got.body).includes('Acme'))
+  }
+  goals = []
+})
+
+test('making a member an observer later does not refuse the cards he sent or was asked on before', async () => {
+  const tom = newKeys()
+  records().set('members-2', teamList(2, {}, [['maros', me], ['vavo', vavo], ['tom', tom]]))
+  const body = { project: 'proj', branch: '#1', text: 'Before', questions, picks: [], brief: 'b', rule: 'all' }
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'tom', at: stamp(), card: 'c-before', rev: 1, to: ['maros', 'vavo'], decider: 'maros', seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'tom', sign: tom.sign, box: tom.box }], aadOf('g', 'share-c-before-1')) }, tom)
+  records().set(share.id, share)
+  const asked = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: stamp(), card: 'c-asked', rev: 1, to: ['maros', 'tom'], decider: 'maros', seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], aadOf('g', 'share-c-asked-1')) }, vavo)
+  records().set(asked.id, asked)
+  const view = await actions.role({ name: 'tom', observer: true }, ctx())
+  assert.deepEqual(view.observers, ['tom'])
+  assert.deepEqual(view.incoming.map((c) => c.card).toSorted(), ['c-asked', 'c-before'])
+})

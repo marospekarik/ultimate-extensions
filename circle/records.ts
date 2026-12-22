@@ -22,8 +22,53 @@ export type Github = { login: string; id: number; avatar: string }
  * The member list, signed by an owner; each change raises `version`. `owners` absent means the creator alone (v0.3 lists).
  * A change to the owners, or to an owner's key, needs a second owner's `proposal` once there are two owners.
  */
-export type Members = { version: number; creator: string; members: Member[]; owners?: string[]; hubs?: HubKey[] }
+export type Members = { version: number; creator: string; members: Member[]; owners?: string[]; hubs?: HubKey[]; observers?: string[] }
 export const ownersOf = (l: Members) => l.owners ?? [l.creator]
+/** An observer is on the member list so records can be sealed for him, but he only reads: he writes nothing but his own devices. */
+export const observersOf = (l: Members) => l.observers ?? []
+export const OBSERVER_KINDS = new Set(['join', 'device', 'vault', 'revoke'])
+/** The members a card asks, a request goes to and a status comes from: everyone but the observers. */
+export const workersOf = (l: Members) => l.members.map((m) => m.name).filter((n) => !observersOf(l).includes(n))
+
+/**
+ * The team's rules, one signed `policy` record per version. Every client checks the records it receives against them.
+ * `observers`: records for the whole team are sealed for observers too. A missing record means `POLICY_DEFAULT`.
+ */
+export type Policy = { agentCards: boolean; money: boolean; ownerDecides: boolean; workRequests: boolean; statusTitles: boolean; observers: boolean }
+export const POLICY_DEFAULT: Policy = { agentCards: true, money: true, ownerDecides: false, workRequests: true, statusTitles: true, observers: false }
+/** Each switch in words, and its looser value: a change to a looser value needs two owners once there are two. */
+export const POLICY_SWITCHES: { key: keyof Policy; label: string; detail: string; loose: boolean }[] = [
+  { key: 'agentCards', label: 'Agents may send cards', detail: 'hub agents send cards to the team with no press; off hides open agent cards', loose: true },
+  { key: 'money', label: 'Money and contracts need every owner', detail: 'a card marked money or contract asks every owner and needs all answers', loose: false },
+  { key: 'ownerDecides', label: 'Only owners decide cards', detail: 'the one decider of a card is an owner', loose: false },
+  { key: 'workRequests', label: 'Requests may ask for work', detail: 'Give to my agent may edit and run commands in a worktree; off allows read and answer only', loose: true },
+  { key: 'statusTitles', label: 'Statuses may carry titles', detail: 'off drops titles and goal lines from every status, whatever each person picked', loose: true },
+  { key: 'observers', label: 'Observers read the team', detail: 'cards, decisions and statuses are sealed for observers too', loose: true },
+]
+export const loosens = (a: Policy, b: Policy) => POLICY_SWITCHES.some((s) => a[s.key] !== b[s.key] && b[s.key] === s.loose)
+const policyOk = (v: unknown): v is Policy => !!v && typeof v === 'object' && POLICY_SWITCHES.every((s) => typeof (v as Policy)[s.key] === 'boolean')
+export type PolicyAt = { version: number; policy: Policy }
+/**
+ * Why policy record `r` may not follow `current`, or undefined when it may: an owner signs the next version, and a
+ * looser one also carries another owner's `proposal` of the same policy once there are two owners or more.
+ */
+export function policyRefusal(current: PolicyAt, owners: string[], r: Extract<Wire, { kind: 'policy' }>, signed: (w: Wire, by: string) => boolean): string | undefined {
+  const p = r.proposal
+  if (!owners.includes(r.by)) return `only an owner (${owners.join(', ')}) changes the policy`
+  if (r.version !== current.version + 1) return `policy version ${r.version} does not follow ${current.version}`
+  if (!signed(r, r.by)) return `not signed by ${r.by}'s key`
+  if (owners.length > 1 && loosens(current.policy, r.policy) && !(p && p.by !== r.by && owners.includes(p.by) && p.group === r.group && p.version === r.version && canonical(p.policy) === canonical(r.policy) && signed(p, p.by)))
+    return "loosening the policy needs a second owner's signature"
+  return undefined
+}
+/** Why `p` hides a card, or undefined when it may stand. */
+export function cardRefusal(p: Policy, list: Members, c: { from: string; asked: string[]; auto: boolean; tag?: string; rule: Rule; decider?: string }): string | undefined {
+  const owners = ownersOf(list)
+  if (!p.agentCards && c.auto) return 'the team policy turned agent cards off'
+  if (p.money && c.tag && (c.rule !== 'all' || owners.some((o) => o !== c.from && !c.asked.includes(o)))) return `the team policy says a ${c.tag} card asks every owner and needs all answers`
+  if (p.ownerDecides && c.decider && !owners.includes(c.decider)) return 'the team policy says only an owner decides a card'
+  return undefined
+}
 /**
  * Why member list `r` may not follow `current`, or undefined when it may. Version 1 is signed by the creator; each later
  * version by an owner on the list before it. A change to the owners or an owner's key also needs a second owner's
@@ -51,7 +96,7 @@ export function ownersChanged(list: Members, next: Members) {
   return a.length !== b.length || a.some((o) => !b.includes(o) || sign(list, o) !== sign(next, o))
 }
 /** What the writer saw: the last log record (`seq`, the running `hash` up to it) and the member list version `mv`. */
-export type Head = { seq: number; hash: string; mv: number }
+export type Head = { seq: number; hash: string; mv: number; pv?: number }
 
 /** What a share carries inside its seal. Part 0 of the seal is this JSON; parts 1… are the images (WebP). */
 export type ShareBody = {
@@ -125,7 +170,7 @@ export type Share = { on: boolean; waits: boolean; landed: boolean; decided: boo
 export const SHARE_DEFAULT: Share = { on: false, waits: true, landed: true, decided: true, titles: false, goal: false }
 export const STATUS_ITEMS = 5
 export const STATUS_DAYS = 7
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
+const ISO = { test: (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(Date.parse(v)).toISOString().replace(/\.\d+Z$/, 'Z') === v }
 const partOk = (v: unknown) => {
   const p = v as StatusPart | undefined
   if (p === undefined) return true
@@ -202,7 +247,7 @@ export type PasskeyNeed = { ticket: string; challenge: string; ids: { id: string
 export type Status = 'open' | 'done' | 'reversed'
 export type Imported = { path: string; title: string; text: string; approved: string[]; awaiting: string[]; at: string }
 /** Records a person makes only with his passkey once he has device keys: readers refuse them without a valid assertion. */
-export const PASSKEY_KINDS = new Set(['share', 'answer', 'release', 'members', 'propose', 'revoke', 'decision', 'request', 'reply'])
+export const PASSKEY_KINDS = new Set(['share', 'answer', 'release', 'members', 'propose', 'revoke', 'decision', 'request', 'reply', 'policy', 'propose-policy'])
 export const DEVICE = /^[0-9a-f]{8}$/
 export type Wire = Base &
   (
@@ -221,6 +266,8 @@ export type Wire = Base &
   | { kind: 'status'; slot: string; seal?: Seal }
   | { kind: 'request'; req: string; to: string; seal: Seal }
   | { kind: 'reply'; req: string; n: number; seal: Seal }
+  | { kind: 'policy'; version: number; policy: Policy; proposal?: Extract<Wire, { kind: 'propose-policy' }> }
+  | { kind: 'propose-policy'; version: number; policy: Policy }
   )
 
 export const CARD_ID = /^[a-z0-9][a-z0-9.-]{2,80}$/
@@ -297,6 +344,10 @@ export function idOf(w: Unsigned | Wire): string {
       return `request-${w.req}`
     case 'reply':
       return `reply-${w.req}-${w.n}`
+    case 'policy':
+      return `policy-${w.version}`
+    case 'propose-policy':
+      return `propose-policy-${w.version}-${w.by}`
     case 'join':
       return `join-${w.by}-${w.sign.slice(0, 16).toLowerCase().replace(/[^a-z0-9]/g, '0')}`
   }
@@ -339,7 +390,7 @@ export function parseWire(text: string): Wire | undefined {
   }
   if (!v || v.v !== 1 || !str(v.group) || !str(v.id) || !str(v.by) || !str(v.at) || !str(v.sig) || !NAME.test(v.by)) return undefined
   const head = v.head as Head | undefined
-  if (head !== undefined && !(head && Number.isInteger(head.seq) && str(head.hash) && Number.isInteger(head.mv))) return undefined
+  if (head !== undefined && !(head && Number.isInteger(head.seq) && str(head.hash) && Number.isInteger(head.mv) && (head.pv === undefined || Number.isInteger(head.pv)))) return undefined
   if (v.dev !== undefined && !(str(v.dev) && DEVICE.test(v.dev))) return undefined
   const pk = v.pk as Assertion | undefined
   if (pk !== undefined && !(pk && [pk.id, pk.ad, pk.cd, pk.sig].every(str))) return undefined
@@ -352,11 +403,17 @@ export function parseWire(text: string): Wire | undefined {
   if (v.kind === 'request') return str(v.req) && CARD_ID.test(v.req) && str(v.to) && NAME.test(v.to) && sealOk(v.seal) ? (v as unknown as Wire) : undefined
   if (v.kind === 'reply') return str(v.req) && CARD_ID.test(v.req) && Number.isInteger(v.n) && (v.n as number) >= 1 && (v.n as number) <= REPLIES_MAX && sealOk(v.seal) ? (v as unknown as Wire) : undefined
   if (v.kind === 'status') return str(v.slot) && /^[0-9a-f]{16}$/.test(v.slot) && (v.seal === undefined || sealOk(v.seal)) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'policy' || v.kind === 'propose-policy') {
+    if (!Number.isInteger(v.version) || (v.version as number) < 1 || !policyOk(v.policy)) return undefined
+    if (v.proposal !== undefined && (v.kind !== 'policy' || parseWire(JSON.stringify(v.proposal))?.kind !== 'propose-policy')) return undefined
+    return v as unknown as Wire
+  }
   if (v.kind === 'members' || v.kind === 'propose') {
     const list = v.list as Members
     if (!list || typeof list.version !== 'number' || !str(list.creator) || !Array.isArray(list.members)) return undefined
     if (!list.members.every((m) => m && str(m.name) && NAME.test(m.name) && str(m.sign) && str(m.box))) return undefined
     if (list.owners !== undefined && !(Array.isArray(list.owners) && list.owners.every(str))) return undefined
+    if (list.observers !== undefined && !(Array.isArray(list.observers) && list.observers.every((o) => str(o) && list.members.some((m) => m.name === o) && !list.owners?.includes(o) && o !== list.creator))) return undefined
     if (list.hubs !== undefined && !(Array.isArray(list.hubs) && list.hubs.every((h) => h && str(h.name) && h.name.startsWith(HUB_PREFIX) && NAME.test(h.name) && str(h.sign) && str(h.box) && str(h.by)))) return undefined
     if (v.proposal !== undefined && (v.kind !== 'members' || parseWire(JSON.stringify(v.proposal))?.kind !== 'propose')) return undefined
     return v as unknown as Wire
@@ -376,20 +433,21 @@ export function parseWire(text: string): Wire | undefined {
  * reader still checks the signatures. `owners`, `members` and `hubs` come from the latest member list, `shareOf` names who
  * shared a card and whom it asked, `hubHeld` whether a project's hub record `n` is there (a take-over follows the latest one).
  */
-export function writeRefusal(w: Wire, at: { group: string; login: string; owners: string[]; members: string[]; hubs: string[]; shareOf: (card: string) => { by: string; to: string[]; decider?: string } | undefined; hubHeld: (slot: string, n: number) => boolean; requestOf?: (req: string) => { by: string; to: string } | undefined }): string | undefined {
+export function writeRefusal(w: Wire, at: { group: string; login: string; owners: string[]; members: string[]; observers?: string[]; hubs: string[]; shareOf: (card: string) => { by: string; to: string[]; decider?: string } | undefined; hubHeld: (slot: string, n: number) => boolean; requestOf?: (req: string) => { by: string; to: string } | undefined }): string | undefined {
   if (w.group !== at.group) return `the record is for group ${w.group}, not ${at.group}`
   if (w.id !== idOf(w)) return 'the record id does not match its contents'
   if (w.by !== at.login) return `a token of ${at.login} writes only records by ${at.login}`
+  if (at.observers?.includes(at.login) && !OBSERVER_KINDS.has(w.kind)) return 'an observer only reads: he writes nothing but his own devices'
   if ((w.kind === 'device' || w.kind === 'vault') && !at.members.includes(at.login)) return 'only a member certifies a device or stores his key vault'
   if (w.kind === 'hub' && !at.hubs.includes(at.login)) return 'only a hub key runs a hub'
   if (at.hubs.includes(at.login) && w.kind !== 'share' && w.kind !== 'closed' && w.kind !== 'hub') return 'a hub key only sends cards, closes them and runs a hub'
   if (w.kind === 'join') return undefined
   if (w.kind === 'status') return at.members.includes(at.login) ? undefined : 'only a member publishes a status'
-  if (w.kind === 'members' || w.kind === 'propose') return at.owners.includes(at.login) ? undefined : `only an owner (${at.owners.map((o) => `@${o}`).join(', ')}) changes the member list`
+  if (w.kind === 'members' || w.kind === 'propose' || w.kind === 'policy' || w.kind === 'propose-policy') return at.owners.includes(at.login) ? undefined : `only an owner (${at.owners.map((o) => `@${o}`).join(', ')}) changes the ${w.kind.endsWith('policy') ? 'policy' : 'member list'}`
   if (!at.members.includes(at.login) && !at.hubs.includes(at.login)) return `@${at.login} is not on the member list yet; an owner approves him first`
   if (w.kind === 'hub' && w.n > 1 && !at.hubHeld(w.slot, w.n - 1)) return `hub record ${w.n - 1} for this project is not on the relay; take over from the latest one`
   if (w.kind === 'closed' && at.shareOf(w.card)?.by !== at.login) return 'only the member who shared a card closes it'
-  if (w.kind === 'request' && (w.to === at.login || !at.members.includes(w.to))) return 'a request goes to one other member'
+  if (w.kind === 'request' && (w.to === at.login || !at.members.includes(w.to) || at.observers?.includes(w.to))) return 'a request goes to one other member'
   if (w.kind === 'reply') {
     const q = at.requestOf?.(w.req)
     if (!q || (q.by !== at.login && q.to !== at.login)) return 'only the asker and the member asked write on a request'
