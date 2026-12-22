@@ -696,9 +696,11 @@ test('an agent learns nothing the policy hides: no hidden card titles from the p
   const body = { project: 'proj', branch: '#1', text: 'Acme Corp price?', questions, picks: [], brief: 'b', rule: 'all' }
   const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: stamp(), card: 'c-acme', rev: 1, to: ['maros', 'tom'], decider: 'tom', seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], aadOf('g', 'share-c-acme-1')) }, vavo)
   records().set(share.id, share)
+  const tighter = { policy: { ...POLICY, ownerDecides: true } }
+  assert.deepEqual((await actions.policyPreview(tighter, agent())).hidden, [])
+  assert.equal((await actions.policyPreview(tighter, ctx())).hidden.length, 1)
   await actions.setPolicy({ policy: { ...POLICY, ownerDecides: true, statusTitles: false } }, ctx())
-  assert.deepEqual((await actions.policyPreview(null, agent())).hidden, [])
-  assert.equal((await actions.policyPreview(null, ctx())).hidden.length, 1)
+  assert.deepEqual((await actions.policyPreview(tighter, ctx())).hidden, [], 'a card the policy in force hides already is not news')
   goals = [{ text: 'Close the Acme Corp deal' }]
   const all = { on: true, waits: true, landed: true, decided: true, titles: true, goal: true }
   const path = join(dir, '.ultimate/settings.json')

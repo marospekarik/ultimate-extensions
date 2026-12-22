@@ -1333,9 +1333,11 @@ function PolicySettings(props: { view: View }) {
       <Show when={changed()}>
         <div class="border-t border-border/60 bg-muted/30 px-3 py-2.5" data-circle-policy-preview>
           <p class="mb-1.5 font-mono text-[0.6875rem] text-muted-foreground uppercase">Preview</p>
+          <Show when={JSON.stringify(tried.data()?.policy) === JSON.stringify(draft())} fallback={<p class="text-muted-foreground">Checking the open cards…</p>}>
           <Show when={tried.data()?.hidden.length} fallback={<p class="text-muted-foreground">With this policy, no open card would be hidden.</p>}>
             <p>With this policy, {tried.data()!.hidden.length === 1 ? 'this open card' : `these ${tried.data()!.hidden.length} open cards`} would be hidden:</p>
-            <For each={tried.data()!.hidden}>{(h) => <p class="font-mono text-[0.6875rem] text-muted-foreground">· {cap(h.from)}: {h.title} ({h.why.replace(/^the team policy /, '')})</p>}</For>
+            <For each={tried.data()!.hidden}>{(h) => <p class="font-mono text-[0.6875rem] text-muted-foreground">· {cap(h.from)}: {h.title} ({h.why.replace(/^the team policy (says |turned )?/, '')})</p>}</For>
+          </Show>
           </Show>
           <p class="mt-1.5 font-mono text-[0.6875rem] text-muted-foreground">{tried.data()?.loosens && tried.data()!.owners > 1 ? 'This loosens a rule: a second owner co-signs it before it counts.' : 'This tightens the rules: your signature is enough.'}</p>
         </div>

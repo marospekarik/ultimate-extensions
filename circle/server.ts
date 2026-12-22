@@ -2013,7 +2013,7 @@ export const actions = {
     return changeList(ctx.host, at, { ...at.list, observers }, args)
   },
   /**
-   * `{ policy }` → what the policy would change now: the open cards it would hide, why, and whether it loosens the
+   * `{ policy }` → what the policy would change now: the open cards it would hide that the one in force shows, why, and whether it loosens the
    * one in force (two owners sign it then). Only a person tries a policy; an agent gets the one in force. Changes nothing.
    */
   async policyPreview(args: unknown, ctx: ActionContext) {
@@ -2022,7 +2022,7 @@ export const actions = {
     const next = tried ?? policy.policy
     const { cards } = derive(stateOf(ctx.host), setting, keys, POLICY_LOOSE)
     const hidden = [...cards.values()].flatMap((c) => {
-      const why = !c.closed && !c.release && !endOf(c, c.body.rule, c.asked, now()) && openRefusal(next, list, c)
+      const why = !c.closed && !c.release && !endOf(c, c.body.rule, c.asked, now()) && !openRefusal(policy.policy, list, c) && openRefusal(next, list, c)
       return why ? [{ card: c.card, from: c.from, title: oneLine(c.body.text) || c.body.questions[0]?.text || c.card, why }] : []
     })
     return { policy: next, hidden: ctx.by.source === 'person' ? hidden : [], loosens: loosens(policy.policy, next), owners: ownersOf(list).length }
