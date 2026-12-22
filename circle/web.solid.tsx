@@ -424,7 +424,7 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
         <span>{props.card.body.auto ? `@${props.card.body.auto.agent}` : cap(props.card.from)} asks the circle · {props.card.body.project} · {props.card.body.branch} </span>
       </p>
       <p class={`rounded-md border px-3 py-2 font-mono text-[0.75rem] ${props.card.body.decider === props.view?.me ? 'border-brand/40 bg-brand/10 text-foreground' : 'border-border/60 text-muted-foreground'}`} data-circle-decides>
-        <span>{props.card.body.decider === props.view?.me ? 'You decide this card. The others advise.' : props.card.body.decider ? `@${props.card.body.decider} decides this card. You advise: your answer reaches the asker.` : decidesText(props.card.body)}<Show when={props.card.body.due}>{(due) => <> · <Due at={due()} /></>}</Show></span>
+        <span>{props.card.body.decider === props.view?.me ? 'You decide this card. The others advise.' : props.view?.observers.includes(props.view.me ?? '') ? `${props.card.body.decider ? `@${props.card.body.decider} decides this card.` : decidesText(props.card.body)} You observe.` : props.card.body.decider ? `@${props.card.body.decider} decides this card. You advise: your answer reaches the asker.` : decidesText(props.card.body)}<Show when={props.card.body.due}>{(due) => <> · <Due at={due()} /></>}</Show></span>
       </p>
       <Show when={props.card.body.auto}>{(auto) => <div class="overflow-hidden rounded-lg border border-amber-500/30"><AgentStrip agent={auto().agent} project={props.card.body.project} from={props.card.from} by={props.view?.hubKeys.find((h) => h.name === props.card.from)?.by} own={props.view?.hubOwner?.here && props.view.hubOwner.name === props.card.from} /></div>}</Show>
       <Show when={!props.card.body.auto}>
@@ -1305,7 +1305,16 @@ function PolicySettings(props: { view: View }) {
   const [notice, setNotice] = createSignal<string>()
   const inForce = () => props.view.policy?.policy
   const shown = () => draft() ?? inForce()
-  const tried = useAction(PolicyPreviewAction, () => (draft() ? { policy: draft()! } : null), { conversation: ROOT, onError: keepLast })
+  const [preview, setPreview] = createSignal<PolicyPreview>()
+  const tried = { data: preview }
+  const tryPolicy = (policy: Policy) => {
+    setDraft(policy)
+    setPreview(undefined)
+    void call(async () => {
+      const got = await api.action(PolicyPreviewAction, { policy }, { conversationId: ROOT })
+      if (draft() === policy) setPreview(got)
+    }, setError)
+  }
   const changed = () => !!draft() && JSON.stringify(draft()) !== JSON.stringify(inForce())
   const owner = () => props.view.owners.includes(props.view.me ?? '')
   const save = () => call(async () => {
@@ -1326,14 +1335,14 @@ function PolicySettings(props: { view: View }) {
               <span class="block">{s.label}</span>
               <span class="block text-[0.75rem] text-muted-foreground">{s.detail}</span>
             </span>
-            <Switch aria-label={s.label} disabled={!owner()} checked={!!shown()?.[s.key]} onCheckedChange={(on) => setDraft({ ...shown()!, [s.key]: on })} data-circle-policy-switch={s.key} />
+            <Switch aria-label={s.label} disabled={!owner()} checked={!!shown()?.[s.key]} onCheckedChange={(on) => tryPolicy({ ...shown()!, [s.key]: on })} data-circle-policy-switch={s.key} />
           </label>
         )}
       </For>
       <Show when={changed()}>
         <div class="border-t border-border/60 bg-muted/30 px-3 py-2.5" data-circle-policy-preview>
           <p class="mb-1.5 font-mono text-[0.6875rem] text-muted-foreground uppercase">Preview</p>
-          <Show when={JSON.stringify(tried.data()?.policy) === JSON.stringify(draft())} fallback={<p class="text-muted-foreground">Checking the open cards…</p>}>
+          <Show when={tried.data()} fallback={<p class="text-muted-foreground">Checking the open cards…</p>}>
           <Show when={tried.data()?.hidden.length} fallback={<p class="text-muted-foreground">With this policy, no open card would be hidden.</p>}>
             <p>With this policy, {tried.data()!.hidden.length === 1 ? 'this open card' : `these ${tried.data()!.hidden.length} open cards`} would be hidden:</p>
             <For each={tried.data()!.hidden}>{(h) => <p class="font-mono text-[0.6875rem] text-muted-foreground">· {cap(h.from)}: {h.title} ({h.why.replace(/^the team policy (says |turned )?/, '')})</p>}</For>

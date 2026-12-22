@@ -1505,7 +1505,7 @@ These rules apply to every agent of every member of the ${group} team.
 export async function teamPromptFile(root: string, body: string) {
   const name = (await Promise.all(CONTEXT_FILES.map(async (f) => ((await readFile(join(root, f), 'utf8').catch(() => undefined)) === undefined ? undefined : f)))).find(Boolean) ?? 'AGENTS.md'
   const had = (await readFile(join(root, name), 'utf8').catch(() => '')) ?? ''
-  const section = `${TEAM_START}\n${body.trim()}\n${TEAM_END}`
+  const section = `${TEAM_START}\n\n${body.trim()}\n\n${TEAM_END}`
   const at = had.indexOf(TEAM_START)
   const end = had.indexOf(TEAM_END)
   const text = at >= 0 && end > at ? `${had.slice(0, at)}${section}${had.slice(end + TEAM_END.length)}` : `${had.trimEnd()}${had.trim() ? '\n\n' : ''}${section}\n`

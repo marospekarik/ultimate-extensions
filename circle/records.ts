@@ -443,7 +443,7 @@ export function writeRefusal(w: Wire, at: { group: string; login: string; owners
   if (at.hubs.includes(at.login) && w.kind !== 'share' && w.kind !== 'closed' && w.kind !== 'hub') return 'a hub key only sends cards, closes them and runs a hub'
   if (w.kind === 'join') return undefined
   if (w.kind === 'status') return at.members.includes(at.login) ? undefined : 'only a member publishes a status'
-  if (w.kind === 'members' || w.kind === 'propose' || w.kind === 'policy' || w.kind === 'propose-policy') return at.owners.includes(at.login) ? undefined : `only an owner (${at.owners.map((o) => `@${o}`).join(', ')}) changes the member list`
+  if (w.kind === 'members' || w.kind === 'propose' || w.kind === 'policy' || w.kind === 'propose-policy') return at.owners.includes(at.login) ? undefined : `only an owner (${at.owners.map((o) => `@${o}`).join(', ')}) changes the ${w.kind.endsWith('policy') ? 'policy' : 'member list'}`
   if (!at.members.includes(at.login) && !at.hubs.includes(at.login)) return `@${at.login} is not on the member list yet; an owner approves him first`
   if (w.kind === 'hub' && w.n > 1 && !at.hubHeld(w.slot, w.n - 1)) return `hub record ${w.n - 1} for this project is not on the relay; take over from the latest one`
   if (w.kind === 'closed' && at.shareOf(w.card)?.by !== at.login) return 'only the member who shared a card closes it'
