@@ -749,11 +749,12 @@ function CircleSettings() {
 const day = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
 /** What an invite code says, for the joiner to read before he presses Join; the server checks the code itself. */
 function readInvite(code: string): { creator: string; group: string; login?: string; role?: Role; expires?: string } | undefined {
+  if (code.length > 4096) return undefined
   try {
     const v = JSON.parse(atob(code.trim().replace(/^.*#/, '').replace(/-/g, '+').replace(/_/g, '/'))) as { [k: string]: unknown }
     const str = (x: unknown) => (typeof x === 'string' && x.length <= 80 ? x : undefined)
     const role = v.role === 'member' || v.role === 'observer' ? v.role : undefined
-    return str(v.creator) && str(v.group) ? { creator: str(v.creator)!, group: str(v.group)!, ...(str(v.login) ? { login: str(v.login) } : {}), ...(role ? { role } : {}), ...(str(v.expires) ? { expires: str(v.expires) } : {}) } : undefined
+    return str(v.creator) && str(v.group) ? { creator: str(v.creator)!, group: str(v.group)!, ...(str(v.login) ? { login: str(v.login) } : {}), ...(role ? { role } : {}), ...(str(v.expires) && Number.isFinite(Date.parse(str(v.expires)!)) ? { expires: str(v.expires) } : {}) } : undefined
   } catch {
     return undefined
   }
