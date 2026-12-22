@@ -883,7 +883,7 @@ function Devices(props: { view: View; act: (work: () => Promise<unknown>) => Pro
           </div>
         )}
       </For>
-      <p class="font-mono text-[0.6875rem] text-muted-foreground">To add a device: open Ultimate there, paste the circle's invite code under “I have a recovery code”, sign in with GitHub and type your code.</p>
+      <p class="font-mono text-[0.6875rem] text-muted-foreground">To add a device: open Ultimate there, paste the circle’s invite code, press “I am a member and have my recovery code”, sign in with GitHub and type the code.</p>
     </div>
   )
 }
