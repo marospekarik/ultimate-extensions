@@ -1042,8 +1042,8 @@ export function decisionFile(d: DecisionView) {
 }
 
 /**
- * A new conversation with its own worktree of this project commits the decision file, then submits it to the
- * project's lander: the lander merges or opens a pull request as the project's settings say, never a push of its own.
+ * A new conversation with its own worktree of this project commits the decision file, and a message has its agent
+ * submit it to the project's lander: the lander merges or opens a pull request as the project's settings say.
  */
 async function writeDecision(host: ExtensionHost, d: DecisionView) {
   const workspaces = host.need(WorkspacesApi)
@@ -1064,7 +1064,12 @@ async function writeDecision(host: ExtensionHost, d: DecisionView) {
   await writeTextAtomically(join(path, d.file), decisionFile(d))
   await workspaces.git(path, 'add', d.file)
   await workspaces.git(path, 'commit', '-m', `decisions: ${d.question.slice(0, 60)}\n\nWritten by Circle from decision ${d.ref}.`)
-  await workspaces.submit(id, `Writes decision ${d.ref} to ${d.file}. None otherwise.`, context)
+  await host.need(MessagesApi).send(
+    ROOT_CONVERSATION_ID,
+    { to: `#${id}`, text: `Circle committed decision ${d.ref} as ${d.file} in your worktree. Change nothing: run workspace submit with divergence "None", then end your turn.`, reply: false },
+    `circle-decision-${d.ref}-${d.n}`,
+    context,
+  )
   return id
 }
 
