@@ -1494,12 +1494,13 @@ export const actions = {
     return activity(ctx.host)
   },
   /**
-   * `{ share? }` → `{ share, body, last? }`: this project's share switches (or `share` to try), the exact status body
-   * they would send now (null when off), and when the last status went out. Changes nothing.
+   * `{ share? }` → `{ share, body, last? }`: this project's share switches (or `share` to try, from a person only), the
+   * exact status body they would send now (null when off), and when the last status went out. Changes nothing.
    */
   async statusPreview(args: unknown, ctx: ActionContext) {
     const setting = joinedSetting(await settingOf(ctx.host))
-    const share = shareArg((args as { share?: unknown } | null)?.share) ?? shareOf(setting, projectName(ctx.host))
+    const trial = ctx.by.source === 'person' ? shareArg((args as { share?: unknown } | null)?.share) : undefined
+    const share = trial ?? shareOf(setting, projectName(ctx.host))
     const last = (await readLocal(ctx.host)).status
     return { share, body: (await statusBody(ctx.host, share)) ?? null, ...(last?.at ? { last: iso(last.at), next: iso(last.at + STATUS_HOUR), live: !!last.hash } : {}) }
   },

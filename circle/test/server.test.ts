@@ -432,3 +432,14 @@ test('the activity tab names who approved and who removed whom, from the signed 
   const rows = await actions.activity(undefined, ctx())
   assert.deepEqual(rows.map((r) => `${r.by} ${r.what}`).toSorted(), ['maros approved @tom (v2)', 'maros removed @tom (v3)', 'maros started the team'])
 })
+
+test('only a person tries switches in the preview: an agent or another project gets the saved ones, so no title leaks', async () => {
+  goals = [{ text: 'Close the Acme Corp deal' }]
+  const all = { on: true, waits: true, landed: true, decided: true, titles: true, goal: true }
+  const agent = await actions.statusPreview({ share: all }, { host, by: { source: 'agent' } } as never)
+  assert.equal(agent.share.on, false)
+  assert.equal(agent.body, null)
+  const person = await actions.statusPreview({ share: all }, ctx())
+  assert.equal(person.body?.goal, 'Close the Acme Corp deal')
+  goals = []
+})
