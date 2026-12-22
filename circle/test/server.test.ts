@@ -45,7 +45,7 @@ function makeHost() {
 const ctx = () => ({ host, by: person.by }) as never
 const list = (version: number, names: [string, Keys][]) =>
   signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: 'maros', at: `2026-12-20T00:00:0${version}Z`, list: { version, creator: 'maros', members: names.map(([name, k]) => ({ name, sign: k.sign, box: k.box })) } }, me)
-const records = () => (host.resource('circle.state', () => ({ group: 'g', records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve() })) as { records: Map<string, Wire> }).records
+const records = () => (host.resource('circle.state', () => ({ group: 'g', records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve(), tickets: new Map() })) as { records: Map<string, Wire> }).records
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'circle-test-'))
@@ -311,4 +311,49 @@ test('a restart reads the log from disk and asks the relay only for records afte
   const state = host.resource('circle.state', () => undefined) as unknown as { seq: number; hashes: Map<number, string> }
   assert.equal(state.seq, 3)
   assert.equal(state.hashes.get(3), chain(chain(chain('', 1, '{"n":1}'), 2, '{"n":2}'), 3, '{"n":3}'))
+})
+
+test('with device keys, an answer from a person source still needs the passkey: the curl with a forged header gets only a challenge', async () => {
+  const { fromCode, recoveryCode, challengeOf } = await import('../crypto.ts')
+  const { createHash, generateKeyPairSync, sign } = await import('node:crypto')
+  const recovery = fromCode(recoveryCode(), me.sign)
+  const pk = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const passkey = { id: 'pk-1', key: pk.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'), alg: -7, rp: 'localhost' }
+  const device = { id: 'aaaaaaaa', ...(({ sign, signPrivate }) => ({ sign, signPrivate }))(newKeys()) }
+  records().set('vault', signWire<Extract<Wire, { kind: 'vault' }>>({ v: 1, kind: 'vault', group: 'g', by: 'maros', at: 'a', box: { iv: 'x', ct: 'y' }, rk: recovery.rk }, me))
+  records().set('device', signWire<Extract<Wire, { kind: 'device' }>>({ v: 1, kind: 'device', group: 'g', by: 'maros', at: 'b', device: device.id, n: 1, sign: device.sign, passkeys: [passkey], label: 'laptop' }, recovery))
+  await writeFile(join(dir, '.ultimate/circle/keys.json'), JSON.stringify({ sign: me.sign, box: me.box, boxPrivate: me.boxPrivate, device }))
+  const body = { project: 'proj', branch: '#1', text: 't', questions, picks: [], brief: 'b', rule: 'all' }
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: 'c', card: 'c-pk', rev: 1, to: ['maros'], seal: seal([Buffer.from(JSON.stringify(body))], [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }], aadOf('g', 'share-c-pk-1')) }, vavo)
+  records().set(share.id, share)
+  const pick = { card: 'c-pk', answers: [{ question: 'Which?', answer: 'A' }] }
+  const refusal = await actions.answer(pick, ctx()).then(() => '', (e: Error) => e.message)
+  assert.match(refusal, /^circle-passkey:/)
+  assert.ok(!relay.posted.some((p) => p.includes('/records')))
+  const need = JSON.parse(refusal.slice('circle-passkey:'.length)) as { ticket: string; challenge: string }
+  const forged = { id: 'pk-1', ad: 'AAAA', cd: Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: need.challenge, origin: 'http://localhost' })).toString('base64url'), sig: 'AAAA' }
+  await assert.rejects(actions.answer({ ...pick, passkey: { ticket: need.ticket, assertion: forged } }, ctx()), /passkey did not confirm/)
+  const again = JSON.parse((await actions.answer(pick, ctx()).then(() => '', (e: Error) => e.message)).slice('circle-passkey:'.length)) as { ticket: string; challenge: string }
+  const cd = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: again.challenge, origin: 'http://localhost:4747' }))
+  const ad = Buffer.concat([createHash('sha256').update('localhost').digest(), Buffer.from([5]), Buffer.alloc(4)])
+  const assertion = { id: 'pk-1', ad: ad.toString('base64url'), cd: cd.toString('base64url'), sig: sign('sha256', Buffer.concat([ad, createHash('sha256').update(cd).digest()]), pk.privateKey).toString('base64url') }
+  assert.equal((await actions.answer({ ...pick, passkey: { ticket: again.ticket, assertion } }, ctx())).sent, true)
+  const posted = JSON.parse(relay.posted.find((p) => p.includes('/records'))!.replace(/^\S+ /, '')) as Wire
+  assert.equal(posted.dev, device.id)
+  assert.equal(challengeOf(posted), again.challenge)
+})
+
+test('the import takes only decision pages that still wait on a founder, and a decision file names its decider and status', async () => {
+  const { waitingPages, decisionFile } = await import('../server.ts')
+  const dir2 = join(dir, 'proj/wiki/decisions')
+  await mkdir(dir2, { recursive: true })
+  await writeFile(join(dir2, '2026-12-14-a.md'), '---\ntitle: "Proposed: A"\ncreated: 2026-12-14\ndecision_state: proposed\napproved_by: [maros]\nawaiting: [vavo]\n---\n# A\n\nThe body.\n')
+  await writeFile(join(dir2, '2026-12-13-b.md'), '---\ntitle: "B"\ndecision_state: settled\napproved_by: [maros]\nawaiting: [vavo]\n---\n# B\n')
+  await writeFile(join(dir2, '2026-12-01-c.md'), '---\ntitle: "C"\ndecision_state: settled\nawaiting: []\n---\n# C\n')
+  const found = await waitingPages(join(dir, 'proj'), dir2)
+  assert.deepEqual(found.map((f) => [f.path, f.title, f.approved, f.awaiting]), [['wiki/decisions/2026-12-14-a.md', 'Proposed: A', ['maros'], ['vavo']]])
+  const file = decisionFile({ ref: 'c-x', n: 1, question: 'Which?', project: 'proj', asker: 'maros', decider: 'vavo', at: '2026-12-22T10:00:00Z', decision: '1a', reason: 'cheaper', advisers: [{ by: 'tom', said: '1b' }], owner: 'maros', due: '2027-01-10', status: 'open', file: 'decisions/2026-12-22-which.md' })
+  assert.match(file, /^---\ntype: decision\ntitle: "Which\?"\ndecided: 2026-12-22\ndecider: vavo\n/)
+  assert.match(file, /owner: maros\ndue: 2027-01-10\nstatus: open/)
+  assert.match(file, /\*\*Why:\*\* cheaper/)
 })

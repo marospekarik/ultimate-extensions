@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { Bot, Check, CircleAlert, Clock, Copy, Crown, KeyRound, LogIn, LogOut, Send, Share, Undo2, Users, X } from '@lucide/solid'
+import { Bot, Check, CircleAlert, Clock, Copy, Crown, Download, FileText, Fingerprint, KeyRound, LogIn, LogOut, Send, Share, ShieldCheck, Undo2, Users, X } from '@lucide/solid'
 import { createMemo, createSignal, For, mapArray, onSettled, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { ConversationId } from '@earendil-works/pi-durable'
@@ -12,15 +12,16 @@ import { ToolImage } from '@/components/ai/tool.solid.tsx'
 import { Markdown } from '@/components/markdown/markdown.solid.tsx'
 import { actionRef, api, definePoint, defineWebExtension, errorMessage, keepLast, provide, ROOT, useAction, useCopy, useEvents, useUiState, writingAs } from '@/sdk/solid'
 import type { SolidEntryProps } from '@/sdk/solid'
+import type { ActionRef } from '@/../../shared/extension-api.ts'
 import { MessageExtras, MessageQuestions, Body, answered, cardKey, cardOf, CARDS_KEY } from '@/../../extensions/messages/ui.solid.tsx'
 import type { CardState } from '@/../../extensions/messages/ui.solid.tsx'
 import type { Message } from '@/../../extensions/messages/refs.ts'
 import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
 import { openSettings, settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
-import { cardMessageId, decidesText, RULES, shortPicks } from './records.ts'
-import type { Answer, Release, Rule } from './records.ts'
+import { cardMessageId, decidesText, PASSKEY_NEED, RULES, shortPicks } from './records.ts'
+import type { Answer, Passkey, PasskeyNeed, Release, Rule, Status } from './records.ts'
 import { CircleChanged } from './refs.ts'
-import type { CardView, Hub, Person, View } from './server.ts'
+import type { CardView, DecisionView, Hub, Person, View } from './server.ts'
 
 const StateAction = actionRef<null, View>('circle', 'state')
 const ImageAction = actionRef<{ card: string; n: number }, { data: string; mimeType: string }>('circle', 'image')
@@ -57,6 +58,52 @@ const InviteAction = actionRef<{ login: string }, { invited: string; expires: st
 /** A person only, an owner: adds a signed-in person with the key whose four words he compared. */
 const ApproveAction = actionRef<{ name: string; sign: string }, View>('circle', 'approve')
 const RemoveAction = actionRef<{ name: string }, View>('circle', 'remove')
+/** A person only: the one-time move to device keys, a second device, or a recovery with the recovery code. */
+const DeviceAction = actionRef<{ start?: true; code?: string; passkey?: Passkey; label?: string }, View & { code?: string }>('circle', 'device')
+const RemoveDeviceAction = actionRef<{ device: string }, View>('circle', 'removeDevice')
+/** A person only: signs in on a machine with no keys to recover with the recovery code. */
+const RecoverAction = actionRef<{ code?: string }, View>('circle', 'recover')
+/** A person only: a decision's owner, due date and status. */
+const DecideAction = actionRef<{ ref: string; owner?: string; due?: string; status: Status; note?: string }, View>('circle', 'decide')
+const ImportAction = actionRef<{ path?: string }, { imported: number; found: number }>('circle', 'importDecisions')
+/** A person only: writes a decision into this project's repo through a branch and its lander. */
+const WriteAction = actionRef<{ ref: string }, { conversation: number }>('circle', 'writeToRepo')
+
+const b64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const unb64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
+
+/**
+ * Runs a person-only action. When the server answers that it needs the passkey, asks it (PIN, fingerprint or phone)
+ * for the challenge the server named, and runs the action again with the assertion. Every person-only button goes here.
+ */
+async function withPasskey<A, R>(ref: ActionRef<A, R>, args: A): Promise<R> {
+  try {
+    return await api.action(ref, args, { conversationId: ROOT })
+  } catch (failure) {
+    const text = errorMessage(failure)
+    const at = text.indexOf(PASSKEY_NEED)
+    if (at < 0) throw failure
+    const need = JSON.parse(text.slice(at + PASSKEY_NEED.length)) as PasskeyNeed
+    const here = need.ids.filter((p) => p.rp === location.hostname)
+    if (!here.length) throw new Error(`Your passkey belongs to ${need.ids.map((p) => p.rp).join(', ')}. Open Ultimate there to confirm, or add this address as a device in Settings → Circle`)
+    const got = (await navigator.credentials.get({ publicKey: { challenge: unb64url(need.challenge), rpId: location.hostname, allowCredentials: here.map((p) => ({ type: 'public-key', id: unb64url(p.id) })), userVerification: 'required', timeout: 120_000 } })) as PublicKeyCredential | null
+    if (!got) throw new Error('The passkey was not used')
+    const r = got.response as AuthenticatorAssertionResponse
+    return api.action(ref, { ...args, passkey: { ticket: need.ticket, assertion: { id: got.id, ad: b64url(r.authenticatorData), cd: b64url(r.clientDataJSON), sig: b64url(r.signature) } } } as A, { conversationId: ROOT })
+  }
+}
+
+/** Makes a passkey for this person on this host; the server keeps only its public key, in the device certificate. */
+async function newPasskey(me: string): Promise<Passkey> {
+  if (!window.PublicKeyCredential) throw new Error('This browser has no passkeys. Open Ultimate in Chrome, Safari or Firefox')
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(location.hostname)) throw new Error(`Passkeys need a name, not an IP address: open Ultimate at http://localhost:${location.port} or its https address`)
+  const made = (await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { id: location.hostname, name: 'Ultimate circle' }, user: { id: new TextEncoder().encode(`circle:${me}`), name: me, displayName: `@${me} (circle)` }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }, { type: 'public-key', alg: -8 }], authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' }, timeout: 120_000 } })) as PublicKeyCredential | null
+  if (!made) throw new Error('No passkey was made')
+  const r = made.response as AuthenticatorAttestationResponse
+  const key = r.getPublicKey()
+  if (!key) throw new Error('This authenticator does not give its public key: use another one')
+  return { id: made.id, key: b64url(key), alg: r.getPublicKeyAlgorithm(), rp: location.hostname }
+}
 
 const row = 'flex w-full items-start gap-2 border-t border-border/60 px-3 py-2 text-left font-mono text-[0.6875rem] font-normal whitespace-normal'
 const cap = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
@@ -140,7 +187,7 @@ function AskCircle(props: { message: Message }) {
       const picks = answered(props.message.questions ?? [], draft().drafts)
       const who = decider() || others(view.data())[0]!
       const tag = who === 'money' || who === 'contract' ? who : undefined
-      await api.action(ShareAction, { messageId: props.message.id, picks, ...(note ? { note } : {}), brief: brief(), rule: 'all', ...(tag ? { tag } : { decider: who }), ...(Number(due()) ? { dueHours: Number(due()) } : {}) }, { conversationId: ROOT })
+      await withPasskey(ShareAction, { messageId: props.message.id, picks, ...(note ? { note } : {}), brief: brief(), rule: 'all', ...(tag ? { tag } : { decider: who }), ...(Number(due()) ? { dueHours: Number(due()) } : {}) })
       await view.refetch()
       setStep('idle')
     }, 'review')
@@ -253,9 +300,9 @@ function Unstick(props: { card: View['incoming'][number]; me: string | undefined
   const [error, setError] = createSignal<string>()
   const [note, setNote] = createSignal('')
   const [stepping, setStepping] = createSignal(false)
-  const release = (how: Release) => call(() => api.action(ReleaseAction, { card: props.card.card, how }, { conversationId: ROOT }), setError)
+  const release = (how: Release) => call(() => withPasskey(ReleaseAction, { card: props.card.card, how }), setError)
   const stepOut = () => call(async () => {
-    await api.action(AnswerAction, { card: props.card.card, abstain: true, ...(note().trim() ? { note: note().trim() } : {}) }, { conversationId: ROOT })
+    await withPasskey(AnswerAction, { card: props.card.card, abstain: true, ...(note().trim() ? { note: note().trim() } : {}) })
     setStepping(false)
   }, setError)
   const answered = () => props.card.answers.filter((a) => !a.abstain).length
@@ -334,7 +381,7 @@ function Pane(props: { card: View['incoming'][number]; view: View | undefined })
   const message = (): Message => ({ id: id(), from: 'user', to: 'user', text: props.card.body.text, at: Date.parse(props.card.at), reply: true, state: 'delivered', questions: props.card.body.questions })
   const [, setCards] = useUiState<Record<string, CardState>>(CARDS_KEY, {})
   const answer = async (reply: { answers?: Answer[]; note?: string }) => {
-    await api.action(AnswerAction, { card: props.card.card, ...reply }, { conversationId: ROOT })
+    await withPasskey(AnswerAction, { card: props.card.card, ...reply })
     writingAs('app', () => setCards((old) => {
       const { [cardKey(id())]: _, ...rest } = old
       return rest
@@ -491,6 +538,9 @@ function CircleSettings() {
               Join
             </Button>
           </div>
+          <button type="button" class="self-start text-[0.75rem] text-muted-foreground underline underline-offset-2 disabled:opacity-50" disabled={!code().trim()} onClick={() => act(() => api.action(RecoverAction, { code: code() }, { conversationId: ROOT }))} data-agent-confirm="Signs in to recover your membership with your recovery code">
+            I am a member and have my recovery code (a new device, or a lost one)
+          </button>
           <Show when={hubMade()} fallback={
             <button type="button" class="self-start text-[0.75rem] text-muted-foreground underline underline-offset-2 disabled:opacity-50" disabled={!code().trim()} onClick={() => act(async () => setHubMade(await api.action(HubKeyAction, { code: code() }, { conversationId: ROOT })))} data-agent-confirm="Sets this machine up as a hub with only its own hub key">
               Nobody works on this machine: set it up as a hub instead
@@ -518,13 +568,20 @@ function CircleSettings() {
       </Show>
       <Show when={v()?.stage === 'signin'}>
         <div class="flex flex-col gap-2" data-circle-signin>
-          <p class="font-medium">Sign in to {v()?.group}</p>
+          <p class="font-medium">{v()?.recover ? 'Recover your membership in' : 'Sign in to'} {v()?.group}</p>
           <Show when={v()?.device} fallback={
             <>
               <p class="text-muted-foreground">GitHub tells the circle who you are. Your Ultimate makes your keys; nothing else leaves this machine.</p>
-              <Button class="self-start max-md:h-11" onClick={() => act(() => api.action(SigninAction, null, { conversationId: ROOT }))} data-agent-confirm="Signs you in to the circle with GitHub">
-                <LogIn class="size-4" /> Sign in with GitHub
-              </Button>
+              <div class="flex flex-wrap items-center gap-3">
+                <Button class="max-md:h-11" onClick={() => act(() => api.action(SigninAction, null, { conversationId: ROOT }))} data-agent-confirm="Signs you in to the circle with GitHub">
+                  <LogIn class="size-4" /> Sign in with GitHub
+                </Button>
+                <Show when={v()?.me && !v()?.recover}>
+                  <button type="button" class="text-[0.75rem] text-muted-foreground underline underline-offset-2" onClick={() => act(() => api.action(RecoverAction, {}, { conversationId: ROOT }))} data-agent-confirm="Recovers your membership with your recovery code">
+                    I lost my keys and have my recovery code
+                  </button>
+                </Show>
+              </div>
             </>
           }>
             {(device) => (
@@ -546,7 +603,13 @@ function CircleSettings() {
           </div>
         </div>
       </Show>
-      <Show when={v()?.stage === 'member' || (v()?.stage === 'waiting' && v()?.me === v()?.creator)}>
+      <Show when={v()?.stage === 'member' && v()?.keyStep}>
+        <KeySetup view={v()!} act={act} />
+      </Show>
+      <Show when={v()?.stage === 'member' && !v()?.keyStep && v()?.devices.some((d) => d.here && !d.hosts.includes(location.hostname))}>
+        <KeySetup view={v()!} act={act} browser />
+      </Show>
+      <Show when={(v()?.stage === 'member' && v()?.members.length) || (v()?.stage === 'waiting' && v()?.me === v()?.creator)}>
         <div class="flex flex-col gap-1" data-circle-members>
           <p class="font-medium">{v()?.group} · {v()?.members.length} {v()?.members.length === 1 ? 'member' : 'members'} {v()?.online ? '· live' : '· offline'}</p>
           <p class="font-mono text-[0.6875rem] text-muted-foreground">Cards from {v()?.projects?.join(', ')}</p>
@@ -554,7 +617,7 @@ function CircleSettings() {
             {v()!.owners.length === 1
               ? `@${v()!.owners[0]} is the only owner and signs every change alone. Add a second owner, so a lost key never locks the team.`
               : v()!.owners.length === 2
-                ? 'One owner adds or removes members. Owner changes need both owners. Add a third owner, or a lost key waits for the recovery code (next release).'
+                ? 'One owner adds or removes members. Owner changes need both owners. A lost key is replaced with its recovery code.'
                 : 'One owner adds or removes members. Owner changes need two owners.'}
           </p>
           <For each={v()?.members ?? []}>
@@ -565,16 +628,16 @@ function CircleSettings() {
                 <Show when={owner()}>
                   <Show when={v()?.owners.includes(m.name)} fallback={
                     <>
-                      <Button size="sm" variant="outline" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(async () => setNotice((await api.action(OwnerAction, { name: m.name, owner: true }, { conversationId: ROOT })).waits ? `Making @${m.name} an owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Makes @${m.name} an owner of the team`}>
+                      <Button size="sm" variant="outline" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(async () => setNotice((await withPasskey(OwnerAction, { name: m.name, owner: true })).waits ? `Making @${m.name} an owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Makes @${m.name} an owner of the team`}>
                         <Crown class="size-3.5" /> Make owner
                       </Button>
-                      <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => act(() => api.action(RemoveAction, { name: m.name }, { conversationId: ROOT }))} data-agent-confirm={`Removes @${m.name} from the circle and revokes his relay token`}>
+                      <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => act(() => withPasskey(RemoveAction, { name: m.name }))} data-agent-confirm={`Removes @${m.name} from the circle and revokes his relay token`}>
                         <X class="size-3.5" /> Remove
                       </Button>
                     </>
                   }>
                     <Show when={v()!.owners.length > 1}>
-                      <Button size="sm" variant="outline" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(async () => setNotice((await api.action(OwnerAction, { name: m.name, owner: false }, { conversationId: ROOT })).waits ? `Removing @${m.name} as owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Removes @${m.name} as owner; he stays a member`}>
+                      <Button size="sm" variant="outline" class="h-7 px-2.5 text-[12px] font-normal max-md:h-11" onClick={() => act(async () => setNotice((await withPasskey(OwnerAction, { name: m.name, owner: false })).waits ? `Removing @${m.name} as owner waits for a second owner to co-sign` : undefined))} data-agent-confirm={`Removes @${m.name} as owner; he stays a member`}>
                         Remove as owner
                       </Button>
                     </Show>
@@ -594,7 +657,7 @@ function CircleSettings() {
               <div class="flex items-center gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
                 <Crown class="size-4 shrink-0 text-amber-600" />
                 <span class="flex-1">@{c.by} asks to {c.change}.</span>
-                <Button size="sm" class="max-md:h-11" onClick={() => act(() => api.action(CosignAction, { version: c.version }, { conversationId: ROOT }))} data-agent-confirm={`Co-signs @${c.by}'s change: ${c.change}`}>
+                <Button size="sm" class="max-md:h-11" onClick={() => act(() => withPasskey(CosignAction, { version: c.version }))} data-agent-confirm={`Co-signs @${c.by}'s change: ${c.change}`}>
                   <Check class="size-3.5" /> Co-sign
                 </Button>
               </div>
@@ -603,7 +666,7 @@ function CircleSettings() {
         </div>
       </Show>
       <Show when={v()?.stage === 'member' && v()?.enabled}>
-        <HubSettings view={v()!} save={(hub) => act(() => api.action(HubAction, hub, { conversationId: ROOT }))} takeover={() => act(() => api.action(TakeoverAction, null, { conversationId: ROOT }))} />
+        <HubSettings view={v()!} save={(hub) => act(() => withPasskey(HubAction, hub))} takeover={() => act(() => api.action(TakeoverAction, null, { conversationId: ROOT }))} />
       </Show>
       <Show when={v()?.requests.length}>
         <div class="flex flex-col gap-1" data-circle-requests>
@@ -613,7 +676,7 @@ function CircleSettings() {
               <div class="flex items-center gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
                 <Avatar name={r.name} avatar={r.avatar} size="md" />
                 <span class="flex-1">@{r.github.login}<Show when={r.newKey}><span class="text-amber-600"> · asks for a new key</span></Show><span class="block text-muted-foreground">Approve only when @{r.github.login} reads you these four words:</span><span class="block font-mono text-base tracking-wide" data-circle-words>{r.words}</span></span>
-                <Button size="sm" class="max-md:h-11" onClick={() => act(() => api.action(ApproveAction, { name: r.name, sign: r.sign }, { conversationId: ROOT }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
+                <Button size="sm" class="max-md:h-11" onClick={() => act(() => withPasskey(ApproveAction, { name: r.name, sign: r.sign }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
                   <Check class="size-3.5" /> Approve
                 </Button>
               </div>
@@ -640,7 +703,10 @@ function CircleSettings() {
           </Show>
         </div>
       </Show>
-      <Show when={v()?.stage === 'member'}>
+      <Show when={v()?.stage === 'member' && v()?.devices.length}>
+        <Devices view={v()!} act={act} />
+      </Show>
+      <Show when={v()?.stage === 'member' && v()?.members.length}>
         <HubKeys view={v()!} owner={owner()} act={act} />
       </Show>
       <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
@@ -722,7 +788,7 @@ function HubKeys(props: { view: View; owner: boolean; act: (work: () => Promise<
             <KeyRound class="size-4 shrink-0 text-muted-foreground" />
             <span class="min-w-0 flex-1 font-mono text-[0.75rem]">{h.name} · added by @{h.by}<span class="block text-muted-foreground">{h.words}</span></span>
             <Show when={props.owner}>
-              <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => props.act(() => api.action(RemoveAction, { name: h.name }, { conversationId: ROOT }))} data-agent-confirm={`Revokes the hub key ${h.name}; its cards stop counting`}>
+              <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => props.act(() => withPasskey(RemoveAction, { name: h.name }))} data-agent-confirm={`Revokes the hub key ${h.name}; its cards stop counting`}>
                 <X class="size-3.5" /> Revoke
               </Button>
             </Show>
@@ -732,7 +798,7 @@ function HubKeys(props: { view: View; owner: boolean; act: (work: () => Promise<
       <Show when={props.owner}>
         <div class="flex gap-2">
           <Input aria-label="Hub code" class={field} placeholder="Hub code from the hub machine" value={code()} onValueChange={setCode} />
-          <Button variant="outline" class="max-md:h-11" disabled={!code().trim()} onClick={() => props.act(async () => { await api.action(AddHubAction, { code: code() }, { conversationId: ROOT }); setCode('') })} data-agent-confirm="Adds this hub machine's key to the team">
+          <Button variant="outline" class="max-md:h-11" disabled={!code().trim()} onClick={() => props.act(async () => { await withPasskey(AddHubAction, { code: code() }); setCode('') })} data-agent-confirm="Adds this hub machine's key to the team">
             Add hub key
           </Button>
         </div>
@@ -748,6 +814,154 @@ function HubKeys(props: { view: View; owner: boolean; act: (work: () => Promise<
             <InviteCode code={m().code} />
           </div>
         )}
+      </Show>
+    </div>
+  )
+}
+
+/**
+ * The one-time step to device keys (or this machine's device after a recovery or on a second machine): write down the
+ * 12-word recovery code, type it back, and make a passkey. Until then every person-only button would be refused.
+ */
+function KeySetup(props: { view: View; act: (work: () => Promise<unknown>) => Promise<unknown>; browser?: boolean }) {
+  const [shown, setShown] = createSignal<string>()
+  const [code, setCode] = createSignal('')
+  const [label, setLabel] = createSignal(/Android/.test(navigator.userAgent) ? 'phone' : 'laptop')
+  const first = () => props.view.keyStep === 'setup'
+  onSettled(() => {
+    if (first()) void api.action(DeviceAction, { start: true }, { conversationId: ROOT }).then((r) => setShown(r.code))
+  })
+  const finish = () => props.act(async () => withPasskey(DeviceAction, { code: code(), passkey: await newPasskey(props.view.me!), label: label() }))
+  return (
+    <div class="flex flex-col gap-2 rounded-md border border-brand/40 bg-brand/5 p-3" data-circle-keysetup>
+      <p class="flex items-center gap-1.5 font-medium"><ShieldCheck class="size-4 text-brand" /> {first() ? 'Protect your circle key' : props.browser ? `Confirm circle buttons on ${location.hostname}` : 'Add this machine with your recovery code'}</p>
+      <p class="text-muted-foreground">
+        {first()
+          ? 'From now on each answer, approval and removal needs your passkey (fingerprint, PIN or phone), so an agent on this machine cannot press them for you. Your key moves into a vault that only your recovery code opens.'
+          : props.browser
+            ? 'Your passkey belongs to another address of this Ultimate. Type your recovery code to add a passkey here too.'
+            : 'Type your 12-word recovery code and make a passkey on this machine. Your other devices keep working.'}
+      </p>
+      <Show when={shown()}>
+        {(c) => (
+          <div class="flex flex-col gap-1.5" data-circle-recovery-code>
+            <p class="font-medium">Your recovery code. Write it on paper and keep it offline:</p>
+            <p class="rounded-md border border-border/60 bg-background px-3 py-2 font-mono text-base leading-relaxed tracking-wide select-all">{c()}</p>
+            <p class="text-muted-foreground">It brings you back after you lose every device. Nobody else has it, and nobody can reset it.</p>
+          </div>
+        )}
+      </Show>
+      <Textarea aria-label="Recovery code" class="min-h-16 font-mono text-[0.8125rem]" placeholder={first() ? 'Type the 12 words again' : 'Your 12-word recovery code'} value={code()} onValueChange={setCode} />
+      <div class="flex flex-wrap items-center gap-2">
+        <Input aria-label="Device name" class={`${field} w-40`} placeholder="Device name" value={label()} onValueChange={setLabel} />
+        <Button class="max-md:h-11" disabled={code().trim().split(/\s+/).length !== 12} onClick={finish} data-agent-confirm="Makes a passkey and moves your circle key into the vault">
+          <Fingerprint class="size-4" /> Make a passkey
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/** This person's devices: each one signs with its own key; removing one stops only it. */
+function Devices(props: { view: View; act: (work: () => Promise<unknown>) => Promise<unknown> }) {
+  return (
+    <div class="flex flex-col gap-1" data-circle-devices>
+      <p class="font-medium">Your devices</p>
+      <For each={props.view.devices}>
+        {(d) => (
+          <div class="flex flex-wrap items-center gap-2.5 py-1" data-circle-device={d.id}>
+            <Fingerprint class="size-4 shrink-0 text-muted-foreground" />
+            <span class="min-w-0 flex-1">{d.label}{d.here ? ' · this one' : ''}<span class="block font-mono text-[0.6875rem] text-muted-foreground">since {new Date(d.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span></span>
+            <Show when={!d.here}>
+              <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => props.act(() => withPasskey(RemoveDeviceAction, { device: d.id }))} data-agent-confirm={`Removes your device ${d.label}; its key stops working`}>
+                <X class="size-3.5" /> Remove
+              </Button>
+            </Show>
+          </div>
+        )}
+      </For>
+      <p class="font-mono text-[0.6875rem] text-muted-foreground">To add a device: open Ultimate there, paste the circle's invite code under “I have a recovery code”, sign in with GitHub and type your code.</p>
+    </div>
+  )
+}
+
+const STATUS: { [s in Status]: string } = { open: 'open', done: 'done', reversed: 'reversed' }
+
+/** Settings → Decisions: every decided card and imported decision, searchable, with owner, due date and status. */
+function Decisions() {
+  const view = useView()
+  const [query, setQuery] = createSignal('')
+  const [error, setError] = createSignal<string>()
+  const [note, setNote] = createSignal<string>()
+  const act = (work: () => Promise<unknown>) => call(async () => { await work(); await view.refetch() }, setError)
+  const shown = createMemo(() => {
+    const q = query().trim().toLowerCase()
+    return (view.data()?.decisions ?? []).filter((d) => !q || [d.question, d.decision, d.reason, d.owner, d.decider, d.asker, d.project, d.status, ...d.advisers.map((a) => `${a.by} ${a.said} ${a.note ?? ''}`)].join(' ').toLowerCase().includes(q))
+  })
+  return (
+    <div class="flex max-w-xl flex-col gap-3 text-[0.8125rem]" data-circle-decisions>
+      <div class="flex gap-2">
+        <Input aria-label="Search decisions" class={field} placeholder="Search decisions" value={query()} onValueChange={setQuery} />
+        <Button variant="outline" class="max-md:h-11" onClick={() => act(async () => { const r = await withPasskey(ImportAction, {}); setNote(`Imported ${r.imported} of ${r.found} waiting decisions from wiki/decisions`) })} data-agent-confirm="Imports this repo's waiting joint decisions into the circle's log">
+          <Download class="size-3.5" /> Import
+        </Button>
+      </div>
+      <Show when={note()}><p class="text-muted-foreground" data-circle-import-note>{note()}</p></Show>
+      <Show when={view.data()?.stage === 'member'} fallback={<p class="text-muted-foreground">Join a circle first: Settings → Circle.</p>}>
+        <Show when={shown().length} fallback={<p class="text-muted-foreground">{query() ? 'No decision matches.' : 'No decisions yet. A card the circle decided shows here.'}</p>}>
+          <For each={shown()}>{(d) => <DecisionRow d={d} view={view.data()!} act={act} />}</For>
+        </Show>
+      </Show>
+      <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
+    </div>
+  )
+}
+
+function DecisionRow(props: { d: DecisionView; view: View; act: (work: () => Promise<unknown>) => Promise<unknown> }) {
+  const [open, setOpen] = createSignal(false)
+  const [due, setDue] = createSignal(props.d.due ?? '')
+  const [followUp, setFollowUp] = createSignal(props.d.note ?? '')
+  const [wrote, setWrote] = createSignal<number>()
+  const save = (change: { owner?: string; status?: Status }) =>
+    props.act(() => withPasskey(DecideAction, { ref: props.d.ref, status: change.status ?? props.d.status, ...((change.owner ?? props.d.owner) ? { owner: change.owner ?? props.d.owner } : {}), ...(due() ? { due: due() } : {}), ...(followUp().trim() ? { note: followUp().trim() } : {}) }))
+  const overdue = () => props.d.status === 'open' && !!props.d.due && props.d.due < new Date().toISOString().slice(0, 10)
+  return (
+    <div class="overflow-hidden rounded-lg border border-border/70 bg-card/60" data-circle-decision={props.d.ref}>
+      <button type="button" class="flex w-full items-start gap-2.5 px-3 py-2.5 text-left" onClick={() => setOpen(!open())}>
+        <Avatar name={props.d.decider ?? props.d.asker} avatar={props.view.members.find((m) => m.name === (props.d.decider ?? props.d.asker))?.avatar} size="md" />
+        <span class="min-w-0 flex-1">
+          <span class="block font-medium">{props.d.question}</span>
+          <span class="block text-foreground">{props.d.decision}</span>
+          <span class="block font-mono text-[0.6875rem] text-muted-foreground">
+            {props.d.source ? 'imported' : props.d.decider ? `@${props.d.decider} decided` : `@${props.d.asker} asked`} · {new Date(props.d.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}{props.d.owner ? ` · owner @${props.d.owner}` : ''}<Show when={props.d.due}> · <span class={overdue() ? 'text-amber-600' : ''}>due {props.d.due}</span></Show>
+          </span>
+        </span>
+        <span class={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[0.6875rem] ${props.d.status === 'done' ? 'bg-success/15 text-success' : props.d.status === 'reversed' ? 'bg-muted text-muted-foreground line-through' : 'bg-brand/15 text-brand'}`} data-circle-status>{STATUS[props.d.status]}</span>
+      </button>
+      <Show when={open()}>
+        <Show when={props.d.reason}><Line icon={<Users class="size-3" />} class="text-foreground">Why: “{props.d.reason}”</Line></Show>
+        <For each={props.d.advisers}>{(a) => <Line icon={<Avatar name={a.by} avatar={props.view.members.find((m) => m.name === a.by)?.avatar} />}>@{a.by} advised {a.said}{a.note ? ` · “${a.note}”` : ''}</Line>}</For>
+        <Show when={props.d.source}>{(src) => <Line icon={<Download class="size-3" />}>From {src().path} · approved by {src().approved.map((n) => `@${n}`).join(', ') || 'nobody'} · waiting for {src().awaiting.map((n) => `@${n}`).join(', ')}</Line>}</Show>
+        <div class="flex flex-col gap-2 border-t border-border/60 px-3 py-2">
+          <div class="flex flex-wrap items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground">
+            <span>Owner</span>
+            <SegmentedControl<string> aria-label="Who carries it out" bind={[() => props.d.owner ?? '', (name: string) => void save({ owner: name })]}>
+              <For each={props.view.members.map((m) => m.name)}>{(name) => <SegmentedControlItem value={name} class="max-md:h-9">{cap(name)}</SegmentedControlItem>}</For>
+            </SegmentedControl>
+            <span>due</span>
+            <Input aria-label="Due date" type="date" class="h-8 w-36 font-mono text-[0.75rem] max-md:h-9" value={due()} onValueChange={setDue} onBlur={() => due() !== (props.d.due ?? '') && void save({})} />
+          </div>
+          <Textarea aria-label="Follow-up note" class="min-h-12 font-mono text-[0.75rem]" placeholder="What was done (a commit, a PR, a link)" value={followUp()} onValueChange={setFollowUp} />
+          <div class="flex flex-wrap gap-2">
+            <Show when={props.d.status !== 'done'}><Button size="sm" class="max-md:h-11" onClick={() => save({ status: 'done' })} data-agent-confirm="Marks this decision done"><Check class="size-3.5" /> Done</Button></Show>
+            <Show when={props.d.status !== 'reversed'}><Button size="sm" variant="outline" class="max-md:h-11" onClick={() => save({ status: 'reversed' })} data-agent-confirm="Marks this decision reversed"><Undo2 class="size-3.5" /> Reversed</Button></Show>
+            <Show when={props.d.status !== 'open'}><Button size="sm" variant="outline" class="max-md:h-11" onClick={() => save({ status: 'open' })} data-agent-confirm="Opens this decision again">Open again</Button></Show>
+            <Button size="sm" variant="outline" class="max-md:h-11" onClick={() => props.act(async () => setWrote((await withPasskey(WriteAction, { ref: props.d.ref })).conversation))} data-agent-confirm={`Writes ${props.d.file} to the repo through a branch and the lander`}>
+              <FileText class="size-3.5" /> Write to repo
+            </Button>
+          </div>
+          <Show when={wrote()}>{(id) => <p class="font-mono text-[0.6875rem] text-muted-foreground" data-circle-wrote><a class="underline underline-offset-2" href={`/?conversation=${id()}`}>#{id()}</a> commits {props.d.file} on its own branch; the lander lands it.</p>}</Show>
+        </div>
       </Show>
     </div>
   )
@@ -773,6 +987,12 @@ function InviteCode(props: { code: string }) {
   )
 }
 
+function DecisionsSummary() {
+  const view = useView()
+  const open = () => (view.data()?.decisions ?? []).filter((d) => d.status === 'open').length
+  return <span>{view.data()?.decisions.length ?? 0} decisions · {open()} open</span>
+}
+
 function CircleSummary() {
   const view = useView()
   const v = () => view.data()
@@ -790,6 +1010,7 @@ export default defineWebExtension({
   slots: { overlay: [InviteLink] },
   provides: [
     settingsSection({ id: 'circle', title: 'Circle', order: 60, summary: CircleSummary, body: CircleSettings }),
+    settingsSection({ id: 'circle-decisions', title: 'Decisions', order: 61, summary: DecisionsSummary, body: Decisions }),
     provide(MessageExtras, AskCircle), provide(OptionMarks, useMarks), provide(InboxItems, useInboxItems)],
   entries: { 'circle.note': JoinedNote },
 })

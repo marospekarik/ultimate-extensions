@@ -44,23 +44,6 @@ export function listRefusal(current: Members | undefined, r: Extract<Wire, { kin
   return undefined
 }
 
-/** `listRefusal` with WebCrypto, for the relay: it stores only member lists that every client would accept. */
-export async function relayListRefusal(current: Members | undefined, r: Extract<Wire, { kind: 'members' }>, creator: string) {
-  const ok = new Set<string>()
-  const keyOf = (name: string) => (current ?? r.list).members.find((m) => m.name === name)?.sign ?? ''
-  for (const w of [r, ...(r.proposal ? [r.proposal] : [])]) {
-    try {
-      const raw = Uint8Array.from(atob(keyOf(w.by).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
-      const key = await crypto.subtle.importKey('raw', raw, { name: 'Ed25519' }, false, ['verify'])
-      const sig = Uint8Array.from(atob(w.sig), (c) => c.charCodeAt(0))
-      if (await crypto.subtle.verify({ name: 'Ed25519' }, key, sig, new TextEncoder().encode(signedBytes(w)))) ok.add(w.sig)
-    } catch {
-      continue
-    }
-  }
-  return listRefusal(current, r, creator, (w) => ok.has(w.sig))
-}
-
 /** Whether `next` changes who the owners are or an owner's key: such a change needs two owners once there are two. */
 export function ownersChanged(list: Members, next: Members) {
   const [a, b] = [ownersOf(list), ownersOf(next)]
@@ -103,7 +86,22 @@ export type Seal = { eph: string; keys: { [name: string]: string }; parts: { iv:
  * One record on the relay. `sig` is the writer's Ed25519 signature over the canonical JSON of every other field.
  * `id` is derived from the fields, so the relay's put-if-absent and the reader both refuse a second copy.
  */
-type Base = { v: 1; group: string; id: string; by: string; at: string; head?: Head; sig: string }
+/** `dev`: the device key that signed it, certified by the person's key in a `device` record (absent: signed by the person key, v0.4). `pk`: the person's passkey assertion over the record. */
+type Base = { v: 1; group: string; id: string; by: string; at: string; head?: Head; dev?: string; pk?: Assertion; sig: string }
+/** A WebAuthn assertion, base64url: credential id, authenticator data, client data JSON and signature. */
+export type Assertion = { id: string; ad: string; cd: string; sig: string }
+/** A passkey a device certificate names: its credential id, SPKI public key, COSE algorithm and relying party (host name). */
+export type Passkey = { id: string; key: string; alg: number; rp: string }
+/** What a `decision` record carries in its seal: the follow-up of a decided card, or decisions imported from a repo. */
+export type DecisionBody = { owner?: string; due?: string; status: Status; note?: string; agree?: boolean; imported?: Imported[] }
+/** A refused person-only action that waits for the passkey: this prefix, then the JSON of `PasskeyNeed`. */
+export const PASSKEY_NEED = 'circle-passkey:'
+export type PasskeyNeed = { ticket: string; challenge: string; ids: { id: string; rp: string }[] }
+export type Status = 'open' | 'done' | 'reversed'
+export type Imported = { path: string; title: string; text: string; approved: string[]; awaiting: string[]; at: string }
+/** Records a person makes only with his passkey once he has device keys: readers refuse them without a valid assertion. */
+export const PASSKEY_KINDS = new Set(['share', 'answer', 'release', 'members', 'propose', 'revoke', 'decision'])
+export const DEVICE = /^[0-9a-f]{8}$/
 export type Wire = Base &
   (
   | { kind: 'members'; list: Members; proposal?: Extract<Wire, { kind: 'propose' }> }
@@ -114,6 +112,10 @@ export type Wire = Base &
   | { kind: 'join'; sign: string; box: string; github?: Github }
   | { kind: 'release'; card: string; how: Release }
   | { kind: 'hub'; slot: string; n: number }
+  | { kind: 'device'; device: string; n: number; sign: string; passkeys: Passkey[]; label: string }
+  | { kind: 'revoke'; device: string }
+  | { kind: 'vault'; box: { iv: string; ct: string }; rk: string }
+  | { kind: 'decision'; ref: string; n: number; seal: Seal }
   )
 
 export const CARD_ID = /^[a-z0-9][a-z0-9.-]{2,80}$/
@@ -176,6 +178,14 @@ export function idOf(w: Unsigned | Wire): string {
       return `release-${w.card}`
     case 'hub':
       return `hub-${w.slot}-${w.n}`
+    case 'device':
+      return `device-${w.by}-${w.device}-${w.n}`
+    case 'revoke':
+      return `revoke-${w.by}-${w.device}`
+    case 'vault':
+      return `vault-${w.by}-${w.rk.slice(0, 16).toLowerCase().replace(/[^a-z0-9]/g, '0')}`
+    case 'decision':
+      return `decision-${w.ref}-${w.n}`
     case 'join':
       return `join-${w.by}-${w.sign.slice(0, 16).toLowerCase().replace(/[^a-z0-9]/g, '0')}`
   }
@@ -196,6 +206,11 @@ export const signedBytes = (w: Wire | Omit<Wire, 'sig'>) => {
   const { sig: _, github: __, ...rest } = w as Wire & { github?: unknown }
   return canonical(rest)
 }
+/** What a passkey assertion covers: the record without its signature and the assertion itself. */
+export const passkeyBytes = (w: object) => {
+  const { sig: _, github: __, pk: ___, ...rest } = w as Wire & { github?: unknown }
+  return canonical(rest)
+}
 
 const str = (v: unknown): v is string => typeof v === 'string'
 const sealOk = (s: unknown): s is Seal => {
@@ -214,6 +229,14 @@ export function parseWire(text: string): Wire | undefined {
   if (!v || v.v !== 1 || !str(v.group) || !str(v.id) || !str(v.by) || !str(v.at) || !str(v.sig) || !NAME.test(v.by)) return undefined
   const head = v.head as Head | undefined
   if (head !== undefined && !(head && Number.isInteger(head.seq) && str(head.hash) && Number.isInteger(head.mv))) return undefined
+  if (v.dev !== undefined && !(str(v.dev) && DEVICE.test(v.dev))) return undefined
+  const pk = v.pk as Assertion | undefined
+  if (pk !== undefined && !(pk && [pk.id, pk.ad, pk.cd, pk.sig].every(str))) return undefined
+  const passkeys = v.passkeys as Passkey[] | undefined
+  if (v.kind === 'device') return str(v.device) && DEVICE.test(v.device) && Number.isInteger(v.n) && str(v.sign) && str(v.label) && Array.isArray(passkeys) && passkeys.every((p) => p && str(p.id) && str(p.key) && Number.isInteger(p.alg) && str(p.rp)) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'revoke') return str(v.device) && DEVICE.test(v.device) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'vault') return str(v.rk) && !!v.box && str((v.box as Seal['parts'][number]).iv) && str((v.box as Seal['parts'][number]).ct) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'decision') return str(v.ref) && CARD_ID.test(v.ref) && Number.isInteger(v.n) && sealOk(v.seal) ? (v as unknown as Wire) : undefined
   if (v.kind === 'members' || v.kind === 'propose') {
     const list = v.list as Members
     if (!list || typeof list.version !== 'number' || !str(list.creator) || !Array.isArray(list.members)) return undefined
@@ -242,6 +265,7 @@ export function writeRefusal(w: Wire, at: { group: string; login: string; owners
   if (w.group !== at.group) return `the record is for group ${w.group}, not ${at.group}`
   if (w.id !== idOf(w)) return 'the record id does not match its contents'
   if (w.by !== at.login) return `a token of ${at.login} writes only records by ${at.login}`
+  if ((w.kind === 'device' || w.kind === 'vault') && !at.members.includes(at.login)) return 'only a member certifies a device or stores his key vault'
   if (at.hubs.includes(at.login) && w.kind !== 'share' && w.kind !== 'closed' && w.kind !== 'hub') return 'a hub key only sends cards, closes them and runs a hub'
   if (w.kind === 'join') return undefined
   if (w.kind === 'members' || w.kind === 'propose') return at.owners.includes(at.login) ? undefined : `only an owner (${at.owners.map((o) => `@${o}`).join(', ')}) changes the member list`

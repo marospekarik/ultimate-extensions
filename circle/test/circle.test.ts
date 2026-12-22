@@ -190,7 +190,9 @@ test('the relay lets a hub key send cards and run a hub, nothing else, and the f
 })
 
 test('the relay refuses an owner change one owner signed alone, so it never takes the version slot or the relay\'s owner list', async () => {
-  const { relayListRefusal } = await import('../records.ts')
+  const { listRefusal } = await import('../records.ts')
+  const { deviceAuth } = await import('../crypto.ts')
+  const relayListRefusal = (current: Parameters<typeof listRefusal>[0], r: Parameters<typeof listRefusal>[1], creator: string) => listRefusal(current, r, creator, deviceAuth([r]).ok)
   const v = (version: number, by: typeof maros, owners: string[], proposal?: Wire) =>
     signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: 'g', by: by.name, at: 'now', list: { version, creator: 'maros', owners, members: [maros, vavo, tom].map(member) }, ...(proposal ? { proposal } : {}) } as never, by.keys)
   const three = v(5, maros, ['maros', 'vavo', 'tom']).list

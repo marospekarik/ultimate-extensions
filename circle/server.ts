@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { appendFile, mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
-import { defineExtension, GenerationTask, hook, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
+import { configure, defineExtension, GenerationTask, hook, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
 import type { ConversationId, EntryRecord, JsonObject } from '@earendil-works/pi-durable'
 import type { ExtensionHost } from '@/../../server/extensions.ts'
 import type { ActionContext } from '@/../../server/actions.ts'
@@ -19,10 +19,15 @@ import { Messages, MessagesApi } from '@/../../extensions/messages/api.ts'
 import type { Message } from '@/../../extensions/messages/api.ts'
 import { ConversationsApi } from '@/../../extensions/conversations/api.ts'
 import { Standing as StandingAgents } from '@/../../extensions/subagents/api.ts'
-import { aadOf, chain, fingerprint, memberChain, newKeys, open, seal, signatureOk, signWire, words } from './crypto.ts'
-import type { Keys } from './crypto.ts'
-import { answersWrong, BRIEF_MAX, CARD_ID, HUB_PREFIX, NAME, ownersChanged, ownersOf, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, hubOwner, idOf, limited, NOTE_MAX, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
-import type { Answer, AnswerBody, End, Github, Given, Head, Member, Members, Release, Rule, ShareBody, Wire } from './records.ts'
+import { aadOf, assertionRefusal, chain, challengeOf, deviceAuth, fingerprint, fromCode, lockWithCode, memberChain, newKeys, open, openWithCode, recoveryCode, seal, signatureOk, signerOf, signWire, withId, words } from './crypto.ts'
+import type { DeviceAuth, Keys } from './crypto.ts'
+import { answersWrong, BRIEF_MAX, CARD_ID, HUB_PREFIX, NAME, ownersChanged, ownersOf, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, hubOwner, idOf, canonical, limited, NOTE_MAX, shortPicks, PASSKEY_KINDS, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
+import { PASSKEY_NEED } from './records.ts'
+import type { PasskeyNeed } from './records.ts'
+import type { Answer, AnswerBody, Assertion, DecisionBody, End, Github, Given, Head, Imported, Member, Members, Passkey, Release, Rule, ShareBody, Status, Wire } from './records.ts'
+import { WorkspacesApi } from '@/../../extensions/workspaces/api.ts'
+import { hostDefault } from '@/../../lib/agents.ts'
+import { readdir } from 'node:fs/promises'
 
 /**
  * Circle: "Ask the circle" on an answer card sends it, with a brief the asker reviewed, to every founder in the group
@@ -46,6 +51,8 @@ type Setting = {
   creatorFingerprint?: string
   /** The secret of a single-use invite link, sent once at sign-in. */
   secret?: string
+  /** A member signs in on a new machine to recover or add a device with his recovery code: no new key, no join request. */
+  recover?: boolean
   /** Per project: the standing agents whose cards go to the circle with no press, how many a day, and their deadline. */
   hubs: { [project: string]: Hub }
 }
@@ -82,6 +89,7 @@ async function settingOf(host: ExtensionHost): Promise<Setting | undefined> {
     ...(str(raw.creator) ? { creator: str(raw.creator) } : {}),
     ...(str(raw.creatorFingerprint) ? { creatorFingerprint: str(raw.creatorFingerprint) } : {}),
     ...(str(raw.secret) ? { secret: str(raw.secret) } : {}),
+    ...(raw.recover === true ? { recover: true } : {}),
     hubs: (raw.hubs && typeof raw.hubs === 'object' ? raw.hubs : {}) as Setting['hubs'],
   }
 }
@@ -123,7 +131,7 @@ async function readKeys(host: ExtensionHost): Promise<Keys | undefined> {
   if (text === undefined) return undefined
   try {
     const keys = JSON.parse(text) as Keys
-    if ([keys.sign, keys.box, keys.signPrivate, keys.boxPrivate].every((k) => typeof k === 'string' && k)) return keys
+    if ([keys.sign, keys.box, keys.boxPrivate, keys.signPrivate ?? keys.device?.signPrivate].every((k) => typeof k === 'string' && k)) return keys
   } catch {}
   throw new Error(`${keysFile(host)} is damaged. Restore it from a backup; if it is lost, move it away and join the circle again with a new key`)
 }
@@ -210,6 +218,8 @@ export type View = {
   hubKeys: { name: string; by: string; words: string }[]
   /** Four words of this machine's key, to read aloud to an owner. */
   words?: string
+  /** Signing in to recover with a recovery code, not to join. */
+  recover?: true
   device?: { code: string; url: string }
   project: string
   enabled: boolean
@@ -228,6 +238,14 @@ export type View = {
   /** Which hub key runs this project's hub, the owner who added it, and whether it is this machine's. */
   hubOwner?: { name: string; by: string; at: string; here: boolean }
   standing: string[]
+  /**
+   * `setup`: this member still signs with his person key and has no recovery code yet; `device`: he has one, and this
+   * machine needs its own device key (a second machine, or after a recovery). Both finish in Settings → Circle.
+   */
+  keyStep?: 'setup' | 'device'
+  /** This person's devices, and which one is this machine. */
+  devices: { id: string; label: string; at: string; here: boolean; hosts: string[] }[]
+  decisions: DecisionView[]
 }
 
 type State = {
@@ -249,10 +267,14 @@ type State = {
   /** The continueBranches run under way, so the 15 s timer and `settle` never run two at once. */
   continuing?: Promise<void>
   stop?: () => void
+  /** Payloads that wait for the person's passkey, by ticket. */
+  tickets: Map<string, { payload: object; until: number }>
+  /** The recovery code shown at setup, until the person registers his passkey with it. */
+  code?: string
   device?: { code: string; url: string }
   signingIn?: AbortController
 }
-const stateOf = (host: ExtensionHost) => host.resource<State>('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve() }))
+const stateOf = (host: ExtensionHost) => host.resource<State>('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve(), tickets: new Map() }))
 
 /** One log line received from the relay: kept in order, hashed into the running log hash, and appended to disk. */
 function take(state: State, seq: number, body: string) {
@@ -281,16 +303,60 @@ const headOf = (host: ExtensionHost): Head => {
   const state = stateOf(host)
   return { seq: state.seq, hash: state.hashes.get(state.seq) ?? '', mv: state.mv }
 }
-/** Signs a record of mine with the head of the log I saw. */
-const mine = <W extends Wire>(host: ExtensionHost, setting: Joined, keys: Keys, fields: Omit<W, 'v' | 'group' | 'by' | 'at' | 'head' | 'id' | 'sig'>) =>
-  signWire<W>({ v: 1, group: setting.group, by: setting.me, at: now(), head: headOf(host), ...fields } as unknown as Omit<W, 'id' | 'sig'>, keys)
+/**
+ * Signs a record of mine with the head of the log I saw, by this machine's device key once it has one. A person-only
+ * record then also carries his passkey's assertion: without `args.passkey` it throws the challenge for the browser.
+ */
+const mine = async <W extends Wire>(host: ExtensionHost, setting: Joined, keys: Keys, fields: Omit<W, 'v' | 'group' | 'by' | 'at' | 'head' | 'id' | 'sig' | 'dev' | 'pk'>, args?: unknown) => {
+  const dev = !isHub(setting.me) && keys.device ? { dev: keys.device.id } : {}
+  const draft = withId<W>({ v: 1, group: setting.group, by: setting.me, at: now(), head: headOf(host), ...dev, ...fields } as unknown as Omit<W, 'id' | 'sig'>)
+  const signed = dev.dev && PASSKEY_KINDS.has(draft.kind) ? await confirmed(host, setting, keys, args, draft) : draft
+  return signWire<W>(signed as unknown as Omit<W, 'id' | 'sig'>, isHub(setting.me) ? (keys as Required<Keys>) : signerOf(keys))
+}
+
+/** This device's certificate on the log, or an error that says to finish the setup. */
+function myCert(host: ExtensionHost, setting: Joined, keys: Keys) {
+  const cert = keys.device && authOf(stateOf(host), setting.group).certOf(setting.me, keys.device.id, keys.sign)
+  if (!cert) throw new Error('This machine has no device certificate on the relay yet: open Settings → Circle and finish the setup')
+  return cert
+}
+/**
+ * The payload the person's passkey approved. The first call keeps `payload` under a ticket and throws its challenge;
+ * the browser asks the passkey and calls again with `{ passkey: { ticket, assertion } }`, which returns the kept payload
+ * with the assertion. An agent gets only the challenge: it cannot make the assertion.
+ */
+async function confirmed<T extends object>(host: ExtensionHost, setting: Joined, keys: Keys, args: unknown, payload: T): Promise<T & { pk: Assertion }> {
+  const cert = myCert(host, setting, keys)
+  const tickets = stateOf(host).tickets
+  const pass = (args as { passkey?: { ticket?: unknown; assertion?: Assertion } } | null)?.passkey
+  const held = typeof pass?.ticket === 'string' ? tickets.get(pass.ticket) : undefined
+  if (!held || held.until < Date.now() || subjectOf(held.payload) !== subjectOf(payload)) {
+    const ticket = randomBytes(12).toString('hex')
+    tickets.set(ticket, { payload, until: Date.now() + 300_000 })
+    const need: PasskeyNeed = { ticket, challenge: challengeOf(payload), ids: cert.passkeys.map((p) => ({ id: p.id, rp: p.rp })) }
+    throw new Error(`${PASSKEY_NEED}${JSON.stringify(need)}`)
+  }
+  tickets.delete(pass!.ticket as string)
+  const p = cert.passkeys.find((x) => x.id === pass!.assertion?.id)
+  const why = !pass!.assertion ? 'no assertion' : p ? assertionRefusal(pass!.assertion, p, challengeOf(held.payload)) : 'a passkey this device does not have'
+  if (why) throw new Error(`Your passkey did not confirm it: ${why}`)
+  return { ...(held.payload as T), pk: pass!.assertion! }
+}
+/** What a passkey ticket is for: the payload without the parts each call makes anew (time, log head, seal, a new card id). */
+const subjectOf = (payload: object) => {
+  const { at: _, head: __, seal: ___, id: ____, ...rest } = payload as { [k: string]: unknown }
+  return canonical(rest.kind === 'share' ? { ...rest, card: undefined } : rest)
+}
+/** Each person's device certificates and revocations in `group`, from the log in the order it arrived. */
+const authOf = (state: State, group: string) => deviceAuth([...state.records.values()].filter((r) => r.group === group))
 
 /** Everything the relay holds, checked: the member list, then each card and its answers. */
 function derive(state: State, setting: Joined, keys: Keys) {
   const wrongId = [...state.records.values()].filter((r) => r.group === setting.group && r.id !== idOf(r))
   const all = [...state.records.values()].filter((r) => r.group === setting.group && r.id === idOf(r))
   const lists = all.filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members')
-  const { list, refused } = memberChain(lists, setting.creator, setting.creatorFingerprint)
+  const auth = deviceAuth(all)
+  const { list, refused } = memberChain(lists, setting.creator, setting.creatorFingerprint, auth)
   refused.push(...wrongId.map((r) => ({ id: r.id, why: 'its id does not match its contents' })))
   if (list) state.mv = list.version
   for (const r of all) {
@@ -300,7 +366,8 @@ function derive(state: State, setting: Joined, keys: Keys) {
   }
   const cards = new Map<string, CardView>()
   const hubs: Extract<Wire, { kind: 'hub' }>[] = []
-  if (!list) return { list, cards, refused, hubs, joins: [] as Extract<Wire, { kind: 'join' }>[] }
+  const decisions: Extract<Wire, { kind: 'decision' }>[] = []
+  if (!list) return { list, cards, refused, hubs, decisions, auth, joins: [] as Extract<Wire, { kind: 'join' }>[] }
   const member = (name: string) => list.members.find((m) => m.name === name) ?? list.hubs?.find((h) => h.name === name)
   const openIt = (r: Extract<Wire, { kind: 'share' | 'answer' }>) => {
     const hit = state.opened.get(r.id)
@@ -312,7 +379,7 @@ function derive(state: State, setting: Joined, keys: Keys) {
   }
   const check = (r: Wire, why: () => string | undefined) => {
     const signer = member(r.by)
-    const reason = !signer ? `${r.by} is not a member` : !signatureOk(r, signer.sign) ? `not signed by ${r.by}'s key` : why()
+    const reason = !signer ? `${r.by} is not a member` : (auth.refusal(r, signer.sign) ?? why())
     if (reason) refused.push({ id: r.id, why: reason })
     return !reason
   }
@@ -358,8 +425,10 @@ function derive(state: State, setting: Joined, keys: Keys) {
       if (card && check(r, () => (!may.includes(r.by) ? `${r.by} may not release it` : card.closed ? 'the card was closed' : undefined))) card.release = { how: r.how, by: r.by, at: r.at }
     }
   }
+  for (const r of all) if ((r.kind === 'device' || r.kind === 'revoke') && member(r.by)) check(r, () => undefined)
+  for (const r of all) if (r.kind === 'decision' && check(r, () => undefined)) decisions.push(r)
   const joins = all.filter((r): r is Extract<Wire, { kind: 'join' }> => r.kind === 'join' && !!r.github && r.github.login === r.by && signatureOk(r, r.sign))
-  return { list, cards, refused, joins, hubs }
+  return { list, cards, refused, joins, hubs, decisions, auth }
 }
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z')
@@ -371,16 +440,20 @@ const projectName = (host: ExtensionHost) => names.get(host.home) ?? basename(ho
 async function view(host: ExtensionHost): Promise<View> {
   const project = projectName(host)
   const state = stateOf(host)
-  const base = { project, enabled: false, online: state.online, setup: [] as string[], members: [], owners: [], cosign: [], hubKeys: [], requests: [], incoming: [], outgoing: {}, refused: [], standing: [] as string[] }
+  const base = { project, enabled: false, online: state.online, setup: [] as string[], members: [], owners: [], cosign: [], hubKeys: [], requests: [], incoming: [], outgoing: {}, refused: [], standing: [] as string[], devices: [], decisions: [] }
   const setting = await settingOf(host)
   if (!setting) return { ...base, stage: 'none', others: Object.keys(await groupsOf(host)) }
   const { token, keys } = await secretsOf(host, setting.group, setting.me)
   const signedIn = { group: setting.group, ...(state.device ? { device: state.device } : {}), ...(state.error ? { setup: [state.error] } : {}) }
-  if (!joined(setting) || !token || !keys) return { ...base, ...signedIn, stage: 'signin', ...(keys ? { words: words(keys) } : {}) }
+  if (joined(setting) && token && !keys && setting.recover) {
+    await loadLog(host, setting.group)
+    return { ...base, ...signedIn, me: setting.me, stage: 'member', keyStep: 'device' }
+  }
+  if (!joined(setting) || !token || !keys) return { ...base, ...signedIn, stage: 'signin', ...(setting.recover ? { recover: true } : {}), ...(keys ? { words: words(keys) } : {}) }
   await loadLog(host, setting.group)
   const local = await readLocal(host)
   const waitingShares = local.pending.filter((w) => w.kind === 'share' && !state.records.has(w.id)).map((w) => [w.id, w] as const)
-  const { list, cards, refused, joins, hubs } = derive({ ...state, records: new Map([...state.records, ...waitingShares]) }, setting, keys)
+  const { list, cards, refused, joins, hubs, decisions, auth } = derive({ ...state, records: new Map([...state.records, ...waitingShares]) }, setting, keys)
   const avatarOf = (name: string) => joins.findLast((j) => j.by === name)?.github?.avatar
   const person = (m: Member): Person => {
     const avatar = m.avatar ?? avatarOf(m.name)
@@ -435,7 +508,10 @@ async function view(host: ExtensionHost): Promise<View> {
   const standing = Object.keys((await host.harness().snapshot(StandingAgents, ROOT_CONVERSATION_ID, context)) ?? {})
   const hub = setting.hubs[project]
   const runs = hubOwner(hubs, slotOf(setting.group, project))
-  return { ...common, stage: 'member', enabled, requests, incoming, outgoing, standing, ...(hub ? { hub } : {}), ...(runs ? { hubOwner: { name: runs.owner, by: list?.hubs?.find((h) => h.name === runs.owner)?.by ?? runs.owner, at: runs.at, here: runs.owner === hub?.key } } : {}) }
+  const vault = auth.vaultOf(setting.me, keys.sign)
+  const keyStep = isHub(setting.me) ? undefined : !vault ? 'setup' : !keys.device || !auth.certOf(setting.me, keys.device.id, keys.sign) ? 'device' : undefined
+  const devices = auth.devices(setting.me, keys.sign).filter((d) => !d.removed).map((d) => ({ id: d.device, label: d.label, at: d.at, here: d.device === keys.device?.id, hosts: d.passkeys.map((p) => p.rp) }))
+  return { ...common, stage: 'member', enabled, requests, incoming, outgoing, standing, devices, decisions: decisionsOf(state, setting, keys, decisions), ...(keyStep ? { keyStep } : {}), ...(hub ? { hub } : {}), ...(runs ? { hubOwner: { name: runs.owner, by: list?.hubs?.find((h) => h.name === runs.owner)?.by ?? runs.owner, at: runs.at, here: runs.owner === hub?.key } } : {}) }
 }
 
 /** What list `next` changes from `list`, in words. */
@@ -650,7 +726,7 @@ async function continueOnce(host: ExtensionHost, setting: Joined) {
     const by = card?.from ?? setting.me
     const signer = by === setting.me ? keys : (await secretsOf(host, setting.group, by)).keys
     if (!signer) continue
-    const closed = mine<Extract<Wire, { kind: 'closed' }>>(host, { ...setting, me: by }, signer, { kind: 'closed', card: s.card, reason })
+    const closed = await mine<Extract<Wire, { kind: 'closed' }>>(host, { ...setting, me: by }, signer, { kind: 'closed', card: s.card, reason })
     await send(host, setting, token, closed, (l) => {
       if (l.shared[id]) l.shared[id].closed = true
     })
@@ -792,7 +868,7 @@ async function shareCard(
   host: ExtensionHost,
   { setting, token, keys, list }: { setting: Joined; token: string; keys: Keys; list: Members },
   message: Message,
-  opts: { picks: Answer[]; note?: string; brief: string; rule: Rule; asked: string[]; decider?: string; tag?: ShareBody['tag']; auto?: ShareBody['auto']; due?: string },
+  opts: { picks: Answer[]; note?: string; brief: string; rule: Rule; asked: string[]; decider?: string; tag?: ShareBody['tag']; auto?: ShareBody['auto']; due?: string; args?: unknown },
 ) {
   if ((await readLocal(host)).shared[String(message.id)]) throw new Error('This card is already with the circle')
   const card = `c-${randomBytes(12).toString('hex')}`
@@ -814,13 +890,166 @@ async function shareCard(
   }
   const id = `share-${card}-1`
   const sealed = seal([Buffer.from(JSON.stringify(body)), ...images], readersOf(list, [setting.me, ...opts.asked]), aadOf(setting.group, id))
-  const w = mine<Extract<Wire, { kind: 'share' }>>(host, setting, keys, { kind: 'share', card, rev: 1, to: opts.asked, seal: sealed, ...(opts.decider ? { decider: opts.decider } : {}) })
+  const w = await mine<Extract<Wire, { kind: 'share' }>>(host, setting, keys, { kind: 'share', card, rev: 1, to: opts.asked, seal: sealed, ...(opts.decider ? { decider: opts.decider } : {}) }, opts.args)
   const sent = await send(host, setting, token, w, (local) => {
     if (local.shared[String(message.id)]) throw new Error('This card is already with the circle')
-    local.shared[String(message.id)] = { card, at: w.at, rule: opts.rule, asked: opts.asked, ...(opts.auto ? { agent: true as const } : {}) }
+    local.shared[String(message.id)] = { card: w.card, at: w.at, rule: opts.rule, asked: opts.asked, ...(opts.auto ? { agent: true as const } : {}) }
   })
   await changed(host, setting.group)
-  return { card, sent, dropped }
+  return { card: w.card, sent, dropped }
+}
+
+// ---------- decisions ----------
+
+/** One decision in the log: a decided card, or a page imported from a repo, with its latest follow-up. */
+export type DecisionView = {
+  ref: string
+  n: number
+  question: string
+  project: string
+  asker: string
+  decider?: string
+  at: string
+  decision: string
+  reason?: string
+  advisers: { by: string; said: string; note?: string }[]
+  owner?: string
+  due?: string
+  status: Status
+  note?: string
+  /** Where an imported decision came from, and who had approved it. */
+  source?: { path: string; approved: string[]; awaiting: string[] }
+  file: string
+}
+
+export const importRef = (path: string) => `imp-${sha(path).slice(0, 16)}`
+const slugOf = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'decision'
+
+/** Every decision this member can read: decided or sent cards, imported pages, each with its newest follow-up record. */
+export function decisionsOf(state: State, setting: Joined, keys: Keys, records: Extract<Wire, { kind: 'decision' }>[]): DecisionView[] {
+  const { cards } = derive(state, setting, keys)
+  const opened = (r: Extract<Wire, { kind: 'decision' }>) => {
+    try {
+      return JSON.parse(open(r.seal, setting.me, keys, aadOf(setting.group, r.id))[0]!.toString('utf8')) as DecisionBody
+    } catch {
+      return undefined
+    }
+  }
+  const out: Omit<DecisionView, 'n' | 'status' | 'file'>[] = []
+  for (const c of cards.values()) {
+    const end = endOf(c, c.body.rule, c.asked, now())
+    if (!end || end.how === 'none' || end.how === 'withdraw') continue
+    const q = c.body.questions[0]?.text ?? c.body.text.split('\n')[0] ?? c.card
+    const said = (g: Given) => shortPicks(c.body.questions, g.answers) || (g.abstain ? 'stepped out' : '')
+    const decider = c.answers.find((g) => g.by === c.body.decider)
+    const given = c.answers.filter((g) => !g.abstain)
+    out.push({
+      ref: c.card,
+      question: q,
+      project: c.body.project,
+      asker: c.from,
+      ...(c.body.decider ? { decider: c.body.decider } : {}),
+      at: c.release?.at ?? decider?.at ?? given.at(-1)?.at ?? c.at,
+      decision: decider ? said(decider) : given.map((g) => `@${g.by}: ${said(g)}`).join(' · ') || 'no answers',
+      ...(decider?.note ? { reason: decider.note } : {}),
+      advisers: c.answers.filter((g) => g.by !== c.body.decider).map((g) => ({ by: g.by, said: said(g), ...(g.note ? { note: g.note } : {}) })),
+      owner: c.from,
+    })
+  }
+  for (const r of records) {
+    if (r.n !== 1 || !r.ref.startsWith('imp-')) continue
+    for (const i of opened(r)?.imported ?? [])
+      out.push({ ref: importRef(i.path), question: i.title, project: setting.projects[0] ?? '', asker: i.approved[0] ?? r.by, at: i.at, decision: i.text.split('\n').find((l) => l.trim() && !l.startsWith('#'))?.trim().slice(0, 300) ?? '', advisers: [], source: { path: i.path, approved: i.approved, awaiting: i.awaiting } })
+  }
+  return out.map((d) => {
+    const latest = records.filter((r) => r.ref === d.ref).toSorted((a, b) => b.n - a.n)[0]
+    const body = latest && opened(latest)
+    const follow = body ? { status: body.status, ...(body.owner ? { owner: body.owner } : {}), ...(body.due ? { due: body.due } : {}), ...(body.note ? { note: body.note } : {}) } : { status: 'open' as const }
+    return { ...d, ...follow, n: latest?.n ?? 0, file: `decisions/${d.at.slice(0, 10)}-${slugOf(d.question)}.md` }
+  }).toSorted((a, b) => b.at.localeCompare(a.at))
+}
+
+/** A flat `key: value` frontmatter value: a JSON string, a `[a, b]` list or a bare word. */
+const fmValue = (v: string): string | string[] => {
+  const t = v.trim()
+  if (t.startsWith('[')) return t.slice(1, t.lastIndexOf(']')).split(',').map((x) => x.trim().replace(/^["']|["']$/g, '')).filter(Boolean)
+  if (t.startsWith('"')) return (JSON.parse(/^"(?:[^"\\]|\\.)*"/.exec(t)?.[0] ?? '""') as string)
+  return t
+}
+/** The decision pages under `dir` that still wait on a founder: `awaiting` names someone and the page is not settled. */
+export async function waitingPages(root: string, dir: string): Promise<Imported[]> {
+  const names = await readdir(dir).catch((error: unknown) => {
+    if (isMissing(error)) throw new Error(`${dir} does not exist: pass the folder that holds the decision pages`, { cause: error })
+    throw error
+  })
+  const out: Imported[] = []
+  for (const name of names.filter((n) => n.endsWith('.md')).toSorted()) {
+    const text = await readFile(join(dir, name), 'utf8')
+    const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n([\s\S]*)$/.exec(text)
+    if (!m) continue
+    const fm = Object.fromEntries(m[1]!.split(/\r?\n/).flatMap((l) => {
+      const kv = /^([A-Za-z_][\w-]*):\s+(.*)$/.exec(l)
+      return kv ? [[kv[1]!, fmValue(kv[2]!)]] : []
+    })) as { [k: string]: string | string[] | undefined }
+    const list = (v: unknown) => (Array.isArray(v) ? v : [])
+    if (fm.decision_state === 'settled' || !list(fm.awaiting).length) continue
+    out.push({ path: join(dir, name).slice(root.length + 1), title: String(fm.title ?? name), text: m[2]!.slice(0, BRIEF_MAX), approved: list(fm.approved_by), awaiting: list(fm.awaiting), at: `${String(fm.created ?? '')}T00:00:00Z` })
+  }
+  return out
+}
+
+/** The Markdown a decision becomes in the repo. */
+export function decisionFile(d: DecisionView) {
+  const q = (s: string) => JSON.stringify(s)
+  return [
+    '---',
+    'type: decision',
+    `title: ${q(d.question)}`,
+    `decided: ${d.at.slice(0, 10)}`,
+    ...(d.decider ? [`decider: ${d.decider}`] : []),
+    `asked_by: ${d.asker}`,
+    ...(d.owner ? [`owner: ${d.owner}`] : []),
+    ...(d.due ? [`due: ${d.due}`] : []),
+    `status: ${d.status}`,
+    `circle_ref: ${d.ref}`,
+    ...(d.source ? [`source: ${d.source.path}`] : []),
+    '---',
+    `# ${d.question}`,
+    '',
+    `**Decision:** ${d.decision}`,
+    ...(d.reason ? ['', `**Why:** ${d.reason}`] : []),
+    ...(d.note ? ['', `**Follow-up:** ${d.note}`] : []),
+    ...(d.advisers.length ? ['', '## Advice', '', ...d.advisers.map((a) => `- @${a.by}: ${a.said}${a.note ? ` (“${a.note}”)` : ''}`)] : []),
+    ...(d.source ? ['', `Imported from \`${d.source.path}\`. Approved by ${d.source.approved.map((n) => `@${n}`).join(', ') || 'nobody'}; waiting for ${d.source.awaiting.map((n) => `@${n}`).join(', ')}.`] : []),
+    '',
+  ].join('\n')
+}
+
+/**
+ * A new conversation with its own worktree of this project commits the decision file, then submits it to the
+ * project's lander: the lander merges or opens a pull request as the project's settings say, never a push of its own.
+ */
+async function writeDecision(host: ExtensionHost, d: DecisionView) {
+  const workspaces = host.need(WorkspacesApi)
+  const agent = await hostDefault(host)
+  const id = await host.harness().commit(async (tx) => {
+    const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } })
+    await configure(tx, conversation.id, agent)
+    ;(await tx.doc(host.metadata, conversation.id)).title = `Decision: ${d.question.slice(0, 60)}`
+    await tx.appendEntry(conversation.id, { kind: 'circle.decision', data: { ref: d.ref, file: d.file } })
+    await workspaces.create(tx, conversation.id, host.projectRoot)
+    return conversation.id
+  }, context)
+  host.harness().resume()
+  const kept = await workspaces.ready(id, context)
+  const path = (await workspaces.get(id, context))?.path
+  if (kept || !path) throw new Error(`The worktree for #${id} is not ready${kept?.reason ? `: ${kept.reason}` : ''}`)
+  await mkdir(join(path, 'decisions'), { recursive: true })
+  await writeTextAtomically(join(path, d.file), decisionFile(d))
+  await workspaces.git(path, 'add', d.file)
+  await workspaces.git(path, 'commit', '-m', `decisions: ${d.question.slice(0, 60)}\n\nWritten by Circle from decision ${d.ref}.`)
+  await workspaces.submit(id, `Writes decision ${d.ref} to ${d.file}. None otherwise.`, context)
+  return id
 }
 
 // ---------- actions ----------
@@ -840,7 +1069,7 @@ async function claimHub(host: ExtensionHost, setting: Joined, list: Members, pro
   const { token, keys } = key ? await secretsOf(host, setting.group, key) : {}
   if (!key || !token || !keys) throw new Error('This machine has no hub key for this project: press Make a hub key, and an owner adds it')
   if (!list.hubs?.some((h) => h.name === key && h.sign === keys.sign)) throw new Error(`An owner adds this machine's hub key first, or it was revoked: send an owner its code`)
-  const w = mine<Extract<Wire, { kind: 'hub' }>>(host, { ...setting, me: key }, keys, { kind: 'hub', slot, n })
+  const w = await mine<Extract<Wire, { kind: 'hub' }>>(host, { ...setting, me: key }, keys, { kind: 'hub', slot, n })
   if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; try again when it is back')
   stateOf(host).records.set(w.id, w)
   await changed(host, setting.group)
@@ -850,9 +1079,9 @@ async function ready(host: ExtensionHost) {
   const setting = await settingOf(host)
   const { token, keys } = await secretsOf(host, setting?.group, setting?.me)
   if (!setting || !joined(setting) || !token || !keys) throw new Error('Join the circle first: Settings → Circle')
-  const { list, cards, joins, hubs } = derive(stateOf(host), setting, keys)
+  const { list, cards, joins, hubs, decisions, auth } = derive(stateOf(host), setting, keys)
   if (!list) throw new Error(`No verified member list yet from @${setting.creator}`)
-  return { setting, token, keys, list, cards, joins, hubs }
+  return { setting, token, keys, list, cards, joins, hubs, decisions, auth }
 }
 
 async function openMessage(host: ExtensionHost, messageId: unknown) {
@@ -914,6 +1143,13 @@ async function relaySession(host: ExtensionHost, setting: Setting, githubToken: 
   const got = (await response.json().catch(() => ({}))) as { token?: string; login?: string; creator?: boolean; error?: string }
   if (!response.ok || !got.token || !got.login) throw new Error(got.error ?? `The relay answered ${response.status}`)
   if (setting.creator && got.creator && setting.creator !== got.login) throw new Error('The relay names another creator than your invite')
+  if (setting.recover) {
+    await mkdir(dataDir(host), { recursive: true, mode: 0o700 })
+    await writeTextAtomically(tokenFile(host, setting.group), got.token, { mode: 0o600 })
+    await writeSetting(host, setting.group, (c) => void (c.me = got.login))
+    reconnect(host, joinedSetting(await settingOf(host)), got.token)
+    return
+  }
   const keys = await keysOf(host)
   await mkdir(dataDir(host), { recursive: true, mode: 0o700 })
   await writeTextAtomically(tokenFile(host, setting.group), got.token, { mode: 0o600 })
@@ -923,10 +1159,11 @@ async function relaySession(host: ExtensionHost, setting: Setting, githubToken: 
     if (got.creator) Object.assign(c, { creator: got.login, creatorFingerprint: fingerprint(keys) })
   })
   const fresh = joinedSetting(await settingOf(host))
-  const request = signWire<Extract<Wire, { kind: 'join' }>>({ v: 1, kind: 'join', group: fresh.group, by: fresh.me, at: now(), sign: keys.sign, box: keys.box }, keys)
+  if (!keys.signPrivate) throw new Error('This machine uses device keys: sign in with your recovery code instead of joining again')
+  const request = signWire<Extract<Wire, { kind: 'join' }>>({ v: 1, kind: 'join', group: fresh.group, by: fresh.me, at: now(), sign: keys.sign, box: keys.box }, { signPrivate: keys.signPrivate })
   await post(fresh, got.token, request)
   if (got.creator && ![...stateOf(host).records.values()].some((r) => r.kind === 'members' && r.group === fresh.group)) {
-    const list = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: fresh.group, by: fresh.me, at: now(), list: { version: 1, creator: fresh.me, members: [{ name: fresh.me, sign: keys.sign, box: keys.box }] } }, keys)
+    const list = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: fresh.group, by: fresh.me, at: now(), list: { version: 1, creator: fresh.me, members: [{ name: fresh.me, sign: keys.sign, box: keys.box }] } }, { signPrivate: keys.signPrivate })
     await post(fresh, got.token, list)
   }
   reconnect(host, fresh, got.token)
@@ -959,14 +1196,14 @@ async function relayAdmin(setting: Joined, token: string, what: 'invites' | 'hub
  * Signs member list `next`. When it changes the owners and the list has two owners, and no other owner's proposal
  * comes with it, it goes out as a proposal that waits for a second owner's co-sign.
  */
-async function changeList(host: ExtensionHost, at: Awaited<ReturnType<typeof ready>>, next: Members, proposal?: Extract<Wire, { kind: 'propose' }>) {
+async function changeList(host: ExtensionHost, at: Awaited<ReturnType<typeof ready>>, next: Members, args: unknown, proposal?: Extract<Wire, { kind: 'propose' }>) {
   const { setting, token, keys, list } = at
   if (!ownersOf(list).includes(setting.me)) throw new Error(`Only an owner (${ownersOf(list).map((o) => `@${o}`).join(', ')}) changes the member list`)
   const fields = { list: { ...next, version: list.version + 1, creator: list.creator } }
   const waits = !proposal && ownersOf(list).length > 1 && ownersChanged(list, fields.list)
   const w = waits
-    ? mine<Extract<Wire, { kind: 'propose' }>>(host, setting, keys, { kind: 'propose', ...fields })
-    : mine<Extract<Wire, { kind: 'members' }>>(host, setting, keys, { kind: 'members', ...fields, ...(proposal ? { proposal } : {}) })
+    ? await mine<Extract<Wire, { kind: 'propose' }>>(host, setting, keys, { kind: 'propose', ...fields }, args)
+    : await mine<Extract<Wire, { kind: 'members' }>>(host, setting, keys, { kind: 'members', ...fields, ...(proposal ? { proposal } : {}) }, args)
   if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; try again when it is back')
   stateOf(host).records.set(w.id, w)
   await changed(host, setting.group)
@@ -1030,6 +1267,142 @@ export const actions = {
     return { invited: login, expires: got.expires as string, link: inviteLink({ ...JSON.parse(Buffer.from(inviteOf(setting), 'base64url').toString()), login, secret }) }
   },
   /**
+   * The one-time move to device keys, the same step on a second machine and after losing everything:
+   * `{ start: true }` → `{ code? }` (a new recovery code when this person has no vault yet), then
+   * `{ code, passkey: { id, key, alg, rp }, label }`: opens or makes his vault, certifies this machine's new device key
+   * with his passkey, and trades the relay token for a device token. The person key leaves `keys.json`.
+   */
+  async device(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const a = (args ?? {}) as { start?: unknown; code?: unknown; passkey?: Passkey; label?: unknown }
+    const host = ctx.host
+    const setting = joinedSetting(await settingOf(host))
+    const { token, keys } = await secretsOf(host, setting.group, setting.me)
+    if (!token) throw new Error('Sign in with GitHub first')
+    await loadLog(host, setting.group)
+    const state = stateOf(host)
+    const vault = [...state.records.values()].find((r): r is Extract<Wire, { kind: 'vault' }> => r.kind === 'vault' && r.by === setting.me && r.group === setting.group)
+    if (a.start === true) {
+      if (vault) return {}
+      if (!keys?.signPrivate) throw new Error('This machine has no person key and the relay has no vault for you: ask an owner to approve you again')
+      state.code ??= recoveryCode()
+      return { code: state.code }
+    }
+    const code = typeof a.code === 'string' ? a.code.trim().toLowerCase().split(/\s+/).join(' ') : ''
+    const p = a.passkey
+    if (!p || typeof p.id !== 'string' || typeof p.key !== 'string' || !Number.isInteger(p.alg) || typeof p.rp !== 'string') throw new Error('Register a passkey first')
+    const person = keys ?? memberChain([...state.records.values()].filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members' && r.group === setting.group), setting.creator, setting.creatorFingerprint, authOf(state, setting.group)).list?.members.find((m) => m.name === setting.me)
+    if (!person) throw new Error('You are not on the member list: ask an owner to approve you')
+    if (!vault && code !== state.code) throw new Error('Type the 12 words shown above exactly, so you know your copy is right')
+    if (!vault && !keys?.signPrivate) throw new Error('The relay has no vault for you yet: finish the setup on the machine that has your key')
+    const recovery = fromCode(code, person.sign)
+    if (vault && vault.rk !== recovery.rk) throw new Error('That recovery code does not open your vault: check each of the 12 words and try again')
+    const boxPrivate = keys?.boxPrivate ?? openWithCode<{ boxPrivate: string }>(vault!.box, code, person.sign).boxPrivate
+    const records: Wire[] = []
+    if (!vault) records.push(signWire<Extract<Wire, { kind: 'vault' }>>({ v: 1, kind: 'vault', group: setting.group, by: setting.me, at: now(), box: lockWithCode({ boxPrivate }, code, person.sign), rk: recovery.rk }, { signPrivate: keys!.signPrivate! }))
+    const device = keys?.device ?? (({ sign, signPrivate }) => ({ id: randomBytes(4).toString('hex'), sign, signPrivate }))(newKeys())
+    const n = 1 + Math.max(0, ...[...state.records.values()].flatMap((r) => (r.kind === 'device' && r.by === setting.me && r.device === device.id ? [r.n] : [])))
+    const label = limited(a.label, 60, 'device name') ?? 'device'
+    const had = keys?.device ? authOf(state, setting.group).certOf(setting.me, device.id, person.sign)?.passkeys ?? [] : []
+    records.push(signWire<Extract<Wire, { kind: 'device' }>>({ v: 1, kind: 'device', group: setting.group, by: setting.me, at: now(), device: device.id, n, sign: device.sign, passkeys: [...had.filter((x) => x.id !== p.id), p], label }, { signPrivate: recovery.signPrivate }))
+    for (const w of records) if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; try again when it is back')
+    for (const w of records) state.records.set(w.id, w)
+    const response = await fetch(`${setting.relay}/g/${setting.group}/devtoken`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ device: device.id }) })
+    const got = (await response.json().catch(() => ({}))) as { token?: string; error?: string }
+    if (!got.token && !(response.status === 400 && keys?.device)) throw new Error(`The relay gave no device token: ${got.error ?? response.status}`)
+    const next: Keys = { sign: person.sign, box: person.box, boxPrivate, device }
+    await mkdir(dataDir(host), { recursive: true, mode: 0o700 })
+    await writeTextAtomically(keysFile(host), JSON.stringify(next, null, 2), { mode: 0o600 })
+    if (got.token) await writeTextAtomically(tokenFile(host, setting.group), got.token, { mode: 0o600 })
+    await writeSetting(host, setting.group, (c) => void delete c.recover)
+    delete state.code
+    reconnect(host, joinedSetting(await settingOf(host)), got.token ?? token)
+    await changed(host, setting.group)
+    return view(host)
+  },
+  /** `{ device }`: removes one of my devices; its key and relay token stop working, my other devices keep theirs. */
+  async removeDevice(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const device = String((args as { device?: unknown } | null)?.device ?? '')
+    const { setting, token, keys, auth } = await ready(ctx.host)
+    if (!auth.devices(setting.me, keys.sign).some((d) => d.device === device && !d.removed)) throw new Error('No such device of yours')
+    if (device === keys.device?.id) throw new Error('This is the device you use now: remove it from another device')
+    const w = await mine<Extract<Wire, { kind: 'revoke' }>>(ctx.host, setting, keys, { kind: 'revoke', device }, args)
+    if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; try again when it is back')
+    stateOf(ctx.host).records.set(w.id, w)
+    await changed(ctx.host, setting.group)
+    return view(ctx.host)
+  },
+  /**
+   * `{ code? }`: a member on a machine with no keys signs in to recover with his recovery code instead of asking to join
+   * with a new key. `code` is the circle's invite code on a new machine; without it, this project's circle.
+   */
+  async recover(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const code = (args as { code?: unknown } | null)?.code
+    if (typeof code === 'string' && code.trim()) {
+      const { group, login: _, secret: __, ...invite } = parseInvite(code)
+      await writeSetting(ctx.host, group, (c) => Object.assign(c, invite, { recover: true }))
+    } else {
+      const setting = await settingOf(ctx.host)
+      if (!setting) throw new Error('Paste the circle\'s invite code first')
+      await writeSetting(ctx.host, setting.group, (c) => void (c.recover = true))
+    }
+    return view(ctx.host)
+  },
+  /**
+   * `{ ref, owner?, due?, status, note? }`: the next version of a decision's follow-up, sealed for every member. `ref`
+   * is a decided card, or `imp-<hash>` for one that came from a repo.
+   */
+  async decide(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const a = (args ?? {}) as { ref?: unknown; owner?: unknown; due?: unknown; status?: unknown; note?: unknown }
+    const { setting, token, keys, list, decisions } = await ready(ctx.host)
+    if (typeof a.ref !== 'string' || !CARD_ID.test(a.ref)) throw new Error('ref is required')
+    if (a.status !== 'open' && a.status !== 'done' && a.status !== 'reversed') throw new Error('status is open, done or reversed')
+    if (a.owner !== undefined && !list.members.some((m) => m.name === a.owner)) throw new Error(`${String(a.owner)} is not a member`)
+    if (a.due !== undefined && (typeof a.due !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(a.due))) throw new Error('due is a date, YYYY-MM-DD')
+    const before = decisionsOf(stateOf(ctx.host), setting, keys, decisions).find((d) => d.ref === a.ref)
+    if (!before) throw new Error('No such decision')
+    const body: DecisionBody = { status: a.status, ...(typeof a.owner === 'string' ? { owner: a.owner } : {}), ...(typeof a.due === 'string' ? { due: a.due } : {}), ...(limited(a.note, NOTE_MAX, 'note') ? { note: limited(a.note, NOTE_MAX, 'note')! } : {}) }
+    const id = `decision-${a.ref}-${before.n + 1}`
+    const sealed = seal([Buffer.from(JSON.stringify(body))], readersOf(list, list.members.map((m) => m.name)), aadOf(setting.group, id))
+    const w = await mine<Extract<Wire, { kind: 'decision' }>>(ctx.host, setting, keys, { kind: 'decision', ref: a.ref, n: before.n + 1, seal: sealed }, args)
+    await send(ctx.host, setting, token, w)
+    await changed(ctx.host, setting.group)
+    return view(ctx.host)
+  },
+  /** `{ path }`: reads a repo's `joint-decisions` pages that still wait (no `settled` answer agreed) and logs each one as a decision. */
+  async importDecisions(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const dir = join(ctx.host.projectRoot, String((args as { path?: unknown } | null)?.path ?? 'wiki/decisions'))
+    const { setting, token, keys, list, decisions } = await ready(ctx.host)
+    const have = new Set(decisionsOf(stateOf(ctx.host), setting, keys, decisions).map((d) => d.ref))
+    const found = await waitingPages(ctx.host.projectRoot, dir)
+    const fresh = found.filter((i) => !have.has(importRef(i.path)))
+    if (!fresh.length) return { imported: 0, found: found.length }
+    const body: DecisionBody = { status: 'open', imported: fresh }
+    const id = `decision-imp-${sha(fresh.map((i) => i.path).join('\n')).slice(0, 16)}-1`
+    const sealed = seal([Buffer.from(JSON.stringify(body))], readersOf(list, list.members.map((m) => m.name)), aadOf(setting.group, id))
+    const w = await mine<Extract<Wire, { kind: 'decision' }>>(ctx.host, setting, keys, { kind: 'decision', ref: id.slice('decision-'.length, -2), n: 1, seal: sealed }, args)
+    await send(ctx.host, setting, token, w)
+    await changed(ctx.host, setting.group)
+    return { imported: fresh.length, found: found.length }
+  },
+  /**
+   * `{ ref }`: writes one decision as `decisions/YYYY-MM-DD-<slug>.md` into this project's repo through a branch: a
+   * new conversation with its own worktree commits the file and submits it to the project's lander (direct or PR mode).
+   */
+  async writeToRepo(args: unknown, ctx: ActionContext) {
+    personOnly(ctx)
+    const ref = String((args as { ref?: unknown } | null)?.ref ?? '')
+    const { setting, keys, decisions } = await ready(ctx.host)
+    const d = decisionsOf(stateOf(ctx.host), setting, keys, decisions).find((x) => x.ref === ref)
+    if (!d) throw new Error('No such decision')
+    if (keys.device) await confirmed(ctx.host, setting, keys, args, { op: 'writeToRepo', ref, file: d.file })
+    return { conversation: await writeDecision(ctx.host, d) }
+  },
+  /**
    * `{ name, sign }`: an owner adds a signed-in person to the member list, with the exact key whose four words he
    * compared. A new key for an owner is an owner change: with two owners it waits for the second one.
    */
@@ -1040,7 +1413,7 @@ export const actions = {
     const join = at.joins.findLast((j) => j.by === name && j.sign === sign)
     if (!join) throw new Error(`No sign-in from ${String(name)} with that key waits: reload and compare the four words again`)
     const members = [...at.list.members.filter((m) => m.name !== join.by), { name: join.by, sign: join.sign, box: join.box, avatar: join.github!.avatar }]
-    return changeList(ctx.host, at, { ...at.list, members })
+    return changeList(ctx.host, at, { ...at.list, members }, args)
   },
   /** `{ name, owner }`: makes a member an owner, or an owner a member only. With two owners or more, a second owner co-signs. */
   async owner(args: unknown, ctx: ActionContext) {
@@ -1051,7 +1424,7 @@ export const actions = {
     if (typeof name !== 'string' || !at.list.members.some((m) => m.name === name)) throw new Error(`${String(name)} is not a member`)
     const next = owner === true ? [...new Set([...owners, name])] : owners.filter((o) => o !== name)
     if (!next.length) throw new Error('The team needs at least one owner')
-    return changeList(ctx.host, at, { ...at.list, owners: next })
+    return changeList(ctx.host, at, { ...at.list, owners: next }, args)
   },
   /** `{ version }`: an owner co-signs another owner's proposal for member list `version`. */
   async cosign(args: unknown, ctx: ActionContext) {
@@ -1060,7 +1433,7 @@ export const actions = {
     const version = (args as { version?: unknown } | null)?.version
     const proposal = [...stateOf(ctx.host).records.values()].find((r): r is Extract<Wire, { kind: 'propose' }> => r.kind === 'propose' && r.group === at.setting.group && r.list.version === version && r.by !== at.setting.me && ownersOf(at.list).includes(r.by))
     if (!proposal || version !== at.list.version + 1) throw new Error('That change no longer waits: the member list moved on')
-    return changeList(ctx.host, at, proposal.list, proposal)
+    return changeList(ctx.host, at, proposal.list, args, proposal)
   },
   /**
    * `{ name }`: the relay deletes his token and invite first, then an owner signs a member list without `name`. Both
@@ -1074,9 +1447,9 @@ export const actions = {
     if (typeof name !== 'string' || (!hub && !at.list.members.some((m) => m.name === name))) throw new Error(`${String(name)} is not a member`)
     if (ownersOf(at.list).includes(name)) throw new Error(`@${name} is an owner: make him a member only first`)
     if (!ownersOf(at.list).includes(at.setting.me)) throw new Error('Only an owner removes members')
-    const response = await fetch(`${at.setting.relay}/g/${at.setting.group}/revoke`, { method: 'POST', headers: { authorization: `Bearer ${at.token}` }, body: JSON.stringify({ login: name }), signal: AbortSignal.timeout(20_000) }).catch(() => undefined)
-    if (!response?.ok) throw new Error(`The relay did not revoke @${name}'s token (${response ? (((await response.json().catch(() => ({}))) as { error?: string }).error ?? response.status) : 'out of reach'}); @${name} is still a member. Press Remove again`)
-    return changeList(ctx.host, at, { ...at.list, members: at.list.members.filter((m) => m.name !== name), hubs: at.list.hubs?.filter((h) => h.name !== name) })
+    const response = at.keys.device ? undefined : await fetch(`${at.setting.relay}/g/${at.setting.group}/revoke`, { method: 'POST', headers: { authorization: `Bearer ${at.token}` }, body: JSON.stringify({ login: name }), signal: AbortSignal.timeout(20_000) }).catch(() => undefined)
+    if (!at.keys.device && !response?.ok) throw new Error(`The relay did not revoke @${name}'s token (${response ? (((await response.json().catch(() => ({}))) as { error?: string }).error ?? response.status) : 'out of reach'}); @${name} is still a member. Press Remove again`)
+    return changeList(ctx.host, at, { ...at.list, members: at.list.members.filter((m) => m.name !== name), hubs: at.list.hubs?.filter((h) => h.name !== name) }, args)
   },
   /**
    * On the hub machine: makes this project's own hub key and relay token, and returns the code an owner pastes to add
@@ -1110,7 +1483,7 @@ export const actions = {
     const at = await ready(ctx.host)
     if (!ownersOf(at.list).includes(at.setting.me)) throw new Error('Only an owner adds a hub key')
     await relayAdmin(at.setting, at.token, 'hubs', { login: hub.name, hash: hub.hash })
-    return changeList(ctx.host, at, { ...at.list, hubs: [...(at.list.hubs ?? []).filter((h) => h.name !== hub.name), { name: hub.name, sign: hub.sign, box: hub.box, by: at.setting.me }] })
+    return changeList(ctx.host, at, { ...at.list, hubs: [...(at.list.hubs ?? []).filter((h) => h.name !== hub.name), { name: hub.name, sign: hub.sign, box: hub.box, by: at.setting.me }] }, args)
   },
   async image(args: unknown, ctx: ActionContext) {
     const { card, n } = (args ?? {}) as { card?: unknown; n?: unknown }
@@ -1146,7 +1519,7 @@ export const actions = {
     const tag = a.tag === 'money' || a.tag === 'contract' ? a.tag : undefined
     const decider = tag ? undefined : typeof a.decider === 'string' ? a.decider : undefined
     if (!tag && (!decider || !asked.includes(decider))) throw new Error('Name one decider among the others, or mark the card money or contract so everyone decides')
-    return shareCard(host, at, message, { picks, ...(note ? { note } : {}), brief, rule: tag ? 'all' : rule, asked, ...(decider ? { decider } : {}), ...(tag ? { tag } : {}), ...(due ? { due } : {}) })
+    return shareCard(host, at, message, { picks, ...(note ? { note } : {}), brief, rule: tag ? 'all' : rule, asked, ...(decider ? { decider } : {}), ...(tag ? { tag } : {}), ...(due ? { due } : {}), args })
   },
   /** `{ agents, perDay?, dueHours? }`: the standing agents of this project whose cards go to the circle with no press; `agents: []` turns it off. */
   async hub(args: unknown, ctx: ActionContext) {
@@ -1158,7 +1531,8 @@ export const actions = {
     const dueHours = a.dueHours === undefined ? HUB_DEFAULT.dueHours : Number(a.dueHours)
     if (!Number.isInteger(perDay) || perDay < 1 || perDay > 50) throw new Error('perDay is a whole number from 1 to 50')
     if (!Number.isInteger(dueHours) || dueHours < 1 || dueHours > DUE_MAX_DAYS * 24) throw new Error(`dueHours is a whole number from 1 to ${DUE_MAX_DAYS * 24}`)
-    const { setting, list, hubs } = await ready(ctx.host)
+    const { setting, list, hubs, keys } = await ready(ctx.host)
+    if (keys.device) await confirmed(ctx.host, setting, keys, args, { op: 'hub', agents, perDay, dueHours, decider: a.decider ?? null, project: projectName(ctx.host) })
     const project = projectName(ctx.host)
     const runs = hubOwner(hubs, slotOf(setting.group, project))
     const key = setting.hubs[project]?.key
@@ -1194,7 +1568,7 @@ export const actions = {
     if (shown.release) throw new Error(`@${shown.release.by} released this card already`)
     if (shown.from !== setting.me && !(shown.body.decider ? [shown.body.decider] : shown.asked).includes(setting.me)) throw new Error(shown.body.decider ? `@${shown.body.decider} decides this card: you advise, and your answer reaches the asker` : 'You were not asked on this card')
     if (how === 'send' && shown.from !== setting.me && !shown.answers.some((a) => a.by === setting.me)) throw new Error('Answer or step out first, then send it with the answers so far')
-    const w = mine<Extract<Wire, { kind: 'release' }>>(ctx.host, setting, keys, { kind: 'release', card, how })
+    const w = await mine<Extract<Wire, { kind: 'release' }>>(ctx.host, setting, keys, { kind: 'release', card, how }, args)
     const sent = await send(ctx.host, setting, token, w)
     await changed(ctx.host, setting.group)
     return { sent }
@@ -1215,7 +1589,7 @@ export const actions = {
     const body: AnswerBody = { answers: given, ...(extra ? { note: extra } : {}), ...(abstain === true ? { abstain: true as const } : {}) }
     const id = `answer-${card}-1-${setting.me}`
     const sealed = seal([Buffer.from(JSON.stringify(body))], readersOf(list, [shown.from, ...shown.asked]), aadOf(setting.group, id))
-    const w = mine<Extract<Wire, { kind: 'answer' }>>(host, setting, keys, { kind: 'answer', card, rev: 1, seal: sealed })
+    const w = await mine<Extract<Wire, { kind: 'answer' }>>(host, setting, keys, { kind: 'answer', card, rev: 1, seal: sealed }, args)
     return { sent: await send(host, setting, token, w) }
   },
 }
