@@ -718,9 +718,9 @@ function CircleSettings() {
           <p class="font-medium">Waiting for your approval</p>
           <For each={v()?.requests ?? []}>
             {(r) => (
-              <div class="flex items-center gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
+              <div class="flex flex-wrap items-center gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
                 <Avatar name={r.name} avatar={r.avatar} size="md" />
-                <span class="flex-1">@{r.github.login}<Show when={r.newKey}><span class="text-amber-600"> · asks for a new key</span></Show><span class="block text-muted-foreground">Approve only when @{r.github.login} reads you these four words:</span><span class="block font-mono text-base tracking-wide" data-circle-words>{r.words}</span></span>
+                <span class="min-w-48 flex-1">@{r.github.login}<Show when={r.newKey}><span class="text-amber-600"> · asks for a new key</span></Show><Show when={r.invited}><span class="text-muted-foreground"> · invited as {r.invited}</span></Show><span class="block text-muted-foreground">Approve only when @{r.github.login} reads you these four words:</span><span class="block font-mono text-base tracking-wide" data-circle-words>{r.words}</span></span>
                 <Button size="sm" variant={r.invited === 'observer' ? 'outline' : 'default'} class="max-md:h-11" onClick={() => act(() => withPasskey(ApproveAction, { name: r.name, sign: r.sign }))} data-agent-confirm={`Adds @${r.github.login} to the circle's member list`}>
                   <Check class="size-3.5" /> {r.invited === 'observer' ? 'As member' : 'Approve'}
                 </Button>
