@@ -21,6 +21,7 @@ import { ConversationsApi } from '@/../../extensions/conversations/api.ts'
 import { Standing as StandingAgents } from '@/../../extensions/subagents/api.ts'
 import { aadOf, assertionRefusal, chain, challengeOf, deviceAuth, fingerprint, fromCode, lockWithCode, memberChain, newKeys, open, openWithCode, recoveryCode, seal, signatureOk, signerOf, signWire, withId, words } from './crypto.ts'
 import type { DeviceAuth, Keys } from './crypto.ts'
+import { parseDecisionBody } from './records.ts'
 import { answersWrong, BRIEF_MAX, CARD_ID, HUB_PREFIX, NAME, ownersChanged, ownersOf, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, hubOwner, idOf, canonical, limited, NOTE_MAX, PASSKEY_KINDS, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
 import { PASSKEY_NEED } from './records.ts'
 import type { PasskeyNeed } from './records.ts'
@@ -332,8 +333,9 @@ async function confirmed<T extends object>(host: ExtensionHost, setting: Joined,
   const held = typeof pass?.ticket === 'string' ? tickets.get(pass.ticket) : undefined
   if (!held || held.until < Date.now() || subjectOf(held.payload) !== subjectOf(payload)) {
     const ticket = randomBytes(12).toString('hex')
-    tickets.set(ticket, { payload, until: Date.now() + 300_000 })
-    const need: PasskeyNeed = { ticket, challenge: challengeOf(payload), ids: cert.passkeys.map((p) => ({ id: p.id, rp: p.rp })) }
+    const kept = 'op' in payload ? { ...payload, ticket } : payload
+    tickets.set(ticket, { payload: kept, until: Date.now() + 300_000 })
+    const need: PasskeyNeed = { ticket, challenge: challengeOf(kept), ids: cert.passkeys.map((p) => ({ id: p.id, rp: p.rp })) }
     throw new Error(`${PASSKEY_NEED}${JSON.stringify(need)}`)
   }
   tickets.delete(pass!.ticket as string)
@@ -342,20 +344,31 @@ async function confirmed<T extends object>(host: ExtensionHost, setting: Joined,
   if (why) throw new Error(`Your passkey did not confirm it: ${why}`)
   return { ...(held.payload as T), pk: pass!.assertion! }
 }
+/** The person's passkey for action `op` once this machine signs with a device key; before the one-time setup, none. */
+async function passkeyFor(host: ExtensionHost, args: unknown, op: string, what: object) {
+  const setting = joinedSetting(await settingOf(host))
+  const { keys } = await secretsOf(host, setting.group, setting.me)
+  if (keys?.device) await confirmed(host, setting, keys, args, { op, ...what })
+}
 /** What a passkey ticket is for: the payload without the parts each call makes anew (time, log head, seal, a new card id). */
 const subjectOf = (payload: object) => {
-  const { at: _, head: __, seal: ___, id: ____, ...rest } = payload as { [k: string]: unknown }
+  const { at: _, head: __, seal: ___, id: ____, ticket: _____, ...rest } = payload as { [k: string]: unknown }
   return canonical(rest.kind === 'share' ? { ...rest, card: undefined } : rest)
 }
 /** Each person's device certificates and revocations in `group`, from the log in the order it arrived. */
-const authOf = (state: State, group: string) => deviceAuth([...state.records.values()].filter((r) => r.group === group))
+const authOf = (state: State, group: string) => {
+  const all = [...state.records.values()].filter((r) => r.group === group)
+  const latest = all.filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members').toSorted((a, b) => b.list.version - a.list.version)[0]?.list
+  return deviceAuth(all, (name) => latest?.members.find((m) => m.name === name)?.sign)
+}
 
 /** Everything the relay holds, checked: the member list, then each card and its answers. */
 function derive(state: State, setting: Joined, keys: Keys) {
   const wrongId = [...state.records.values()].filter((r) => r.group === setting.group && r.id !== idOf(r))
   const all = [...state.records.values()].filter((r) => r.group === setting.group && r.id === idOf(r))
   const lists = all.filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members')
-  const auth = deviceAuth(all)
+  const first = memberChain(lists, setting.creator, setting.creatorFingerprint, deviceAuth(all))
+  const auth = deviceAuth(all, (name) => first.list?.members.find((m) => m.name === name)?.sign)
   const { list, refused } = memberChain(lists, setting.creator, setting.creatorFingerprint, auth)
   refused.push(...wrongId.map((r) => ({ id: r.id, why: 'its id does not match its contents' })))
   if (list) state.mv = list.version
@@ -383,7 +396,7 @@ function derive(state: State, setting: Joined, keys: Keys) {
     if (reason) refused.push({ id: r.id, why: reason })
     return !reason
   }
-  for (const r of all) if (r.kind === 'hub' && check(r, () => undefined)) hubs.push(r)
+  for (const r of all) if (r.kind === 'hub' && check(r, () => (!isHub(r.by) && r.dev ? 'only a hub key runs a hub' : undefined))) hubs.push(r)
   for (const r of all) {
     if (r.kind !== 'share' || !check(r, () => (r.rev !== 1 ? 'an unknown revision' : undefined))) continue
     if (!r.to.includes(setting.me) && r.by !== setting.me) continue
@@ -931,7 +944,7 @@ export function decisionsOf(state: State, setting: Joined, keys: Keys, records: 
   const { cards } = derive(state, setting, keys)
   const opened = (r: Extract<Wire, { kind: 'decision' }>) => {
     try {
-      return JSON.parse(open(r.seal, setting.me, keys, aadOf(setting.group, r.id))[0]!.toString('utf8')) as DecisionBody
+      return parseDecisionBody(open(r.seal, setting.me, keys, aadOf(setting.group, r.id))[0]!.toString('utf8'))
     } catch {
       return undefined
     }
@@ -960,13 +973,15 @@ export function decisionsOf(state: State, setting: Joined, keys: Keys, records: 
   for (const r of records) {
     if (r.n !== 1 || !r.ref.startsWith('imp-')) continue
     for (const i of opened(r)?.imported ?? [])
-      out.push({ ref: importRef(i.path), question: i.title, project: setting.projects[0] ?? '', asker: i.approved[0] ?? r.by, at: i.at, decision: i.text.split('\n').find((l) => l.trim() && !l.startsWith('#'))?.trim().slice(0, 300) ?? '', advisers: [], source: { path: i.path, approved: i.approved, awaiting: i.awaiting } })
+      out.push({ ref: importRef(i.path), question: i.title, project: setting.projects[0] ?? '', asker: r.by, at: i.at, decision: i.text.split('\n').find((l) => l.trim() && !l.startsWith('#'))?.trim().slice(0, 300) ?? '', advisers: [], source: { path: i.path, approved: i.approved, awaiting: i.awaiting } })
   }
   return out.map((d) => {
-    const latest = records.filter((r) => r.ref === d.ref).toSorted((a, b) => b.n - a.n)[0]
+    const seen = new Set([d.asker, d.decider, ...d.advisers.map((a) => a.by)])
+    let latest: Extract<Wire, { kind: 'decision' }> | undefined
+    for (const r of records.filter((x) => x.ref === d.ref && x.n >= 2 && (d.source || seen.has(x.by))).toSorted((a, b) => a.n - b.n)) if (r.n === (latest?.n ?? 1) + 1 && opened(r)) latest = r
     const body = latest && opened(latest)
     const follow = body ? { status: body.status, ...(body.owner ? { owner: body.owner } : {}), ...(body.due ? { due: body.due } : {}), ...(body.note ? { note: body.note } : {}) } : { status: 'open' as const }
-    return { ...d, ...follow, n: latest?.n ?? 0, file: `decisions/${d.at.slice(0, 10)}-${slugOf(d.question)}.md` }
+    return { ...d, ...follow, n: latest?.n ?? 1, file: `decisions/${d.at.slice(0, 10)}-${slugOf(d.question)}.md` }
   }).toSorted((a, b) => b.at.localeCompare(a.at))
 }
 
@@ -1263,6 +1278,7 @@ export const actions = {
     const login = String((args as { login?: unknown } | null)?.login ?? '').trim().replace(/^@/, '').toLowerCase()
     const { setting, token, list } = await ready(ctx.host)
     if (!ownersOf(list).includes(setting.me)) throw new Error('Only an owner invites')
+    await passkeyFor(ctx.host, args, 'invite', { login })
     const secret = randomBytes(32).toString('hex')
     const got = await relayAdmin(setting, token, 'invites', { login, hash: sha(secret) })
     return { invited: login, expires: got.expires as string, link: inviteLink({ ...JSON.parse(Buffer.from(inviteOf(setting), 'base64url').toString()), login, secret }) }
@@ -1282,7 +1298,9 @@ export const actions = {
     if (!token) throw new Error('Sign in with GitHub first')
     await loadLog(host, setting.group)
     const state = stateOf(host)
-    const vault = [...state.records.values()].find((r): r is Extract<Wire, { kind: 'vault' }> => r.kind === 'vault' && r.by === setting.me && r.group === setting.group)
+    const listNow = memberChain([...state.records.values()].filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members' && r.group === setting.group), setting.creator, setting.creatorFingerprint, authOf(state, setting.group)).list
+    const mySign = keys?.sign ?? listNow?.members.find((m) => m.name === setting.me)?.sign
+    const vault = mySign ? authOf(state, setting.group).vaultOf(setting.me, mySign) : undefined
     if (a.start === true) {
       if (vault) return {}
       if (!keys?.signPrivate) throw new Error('This machine has no person key and the relay has no vault for you: ask an owner to approve you again')
@@ -1292,7 +1310,7 @@ export const actions = {
     const code = typeof a.code === 'string' ? a.code.trim().toLowerCase().split(/\s+/).join(' ') : ''
     const p = a.passkey
     if (!p || typeof p.id !== 'string' || typeof p.key !== 'string' || !Number.isInteger(p.alg) || typeof p.rp !== 'string') throw new Error('Register a passkey first')
-    const person = keys ?? memberChain([...state.records.values()].filter((r): r is Extract<Wire, { kind: 'members' }> => r.kind === 'members' && r.group === setting.group), setting.creator, setting.creatorFingerprint, authOf(state, setting.group)).list?.members.find((m) => m.name === setting.me)
+    const person = keys ?? listNow?.members.find((m) => m.name === setting.me)
     if (!person) throw new Error('You are not on the member list: ask an owner to approve you')
     if (!vault && code !== state.code) throw new Error('Type the 12 words shown above exactly, so you know your copy is right')
     if (!vault && !keys?.signPrivate) throw new Error('The relay has no vault for you yet: finish the setup on the machine that has your key')
@@ -1301,10 +1319,11 @@ export const actions = {
     const boxPrivate = keys?.boxPrivate ?? openWithCode<{ boxPrivate: string }>(vault!.box, code, person.sign).boxPrivate
     const records: Wire[] = []
     if (!vault) records.push(signWire<Extract<Wire, { kind: 'vault' }>>({ v: 1, kind: 'vault', group: setting.group, by: setting.me, at: now(), box: lockWithCode({ boxPrivate }, code, person.sign), rk: recovery.rk }, { signPrivate: keys!.signPrivate! }))
-    const device = keys?.device ?? (({ sign, signPrivate }) => ({ id: randomBytes(4).toString('hex'), sign, signPrivate }))(newKeys())
+    const removed = keys?.device && authOf(state, setting.group).devices(setting.me, person.sign).some((d) => d.device === keys.device!.id && d.removed)
+    const device = (!removed && keys?.device) || (({ sign, signPrivate }) => ({ id: randomBytes(4).toString('hex'), sign, signPrivate }))(newKeys())
     const n = 1 + Math.max(0, ...[...state.records.values()].flatMap((r) => (r.kind === 'device' && r.by === setting.me && r.device === device.id ? [r.n] : [])))
     const label = limited(a.label, 60, 'device name') ?? 'device'
-    const had = keys?.device ? authOf(state, setting.group).certOf(setting.me, device.id, person.sign)?.passkeys ?? [] : []
+    const had = keys?.device && !removed ? authOf(state, setting.group).certOf(setting.me, device.id, person.sign)?.passkeys ?? [] : []
     records.push(signWire<Extract<Wire, { kind: 'device' }>>({ v: 1, kind: 'device', group: setting.group, by: setting.me, at: now(), device: device.id, n, sign: device.sign, passkeys: [...had.filter((x) => x.id !== p.id), p], label }, { signPrivate: recovery.signPrivate }))
     for (const w of records) if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; try again when it is back')
     for (const w of records) state.records.set(w.id, w)
@@ -1367,6 +1386,7 @@ export const actions = {
     if (!before) throw new Error('No such decision')
     const body: DecisionBody = { status: a.status, ...(typeof a.owner === 'string' ? { owner: a.owner } : {}), ...(typeof a.due === 'string' ? { due: a.due } : {}), ...(limited(a.note, NOTE_MAX, 'note') ? { note: limited(a.note, NOTE_MAX, 'note')! } : {}) }
     const id = `decision-${a.ref}-${before.n + 1}`
+    if (!before.source && ![before.asker, before.decider, ...before.advisers.map((x) => x.by)].includes(setting.me)) throw new Error('Only a member who was asked on this card changes its follow-up')
     const sealed = seal([Buffer.from(JSON.stringify(body))], readersOf(list, list.members.map((m) => m.name)), aadOf(setting.group, id))
     const w = await mine<Extract<Wire, { kind: 'decision' }>>(ctx.host, setting, keys, { kind: 'decision', ref: a.ref, n: before.n + 1, seal: sealed }, args)
     await send(ctx.host, setting, token, w)
@@ -1377,6 +1397,7 @@ export const actions = {
   async importDecisions(args: unknown, ctx: ActionContext) {
     personOnly(ctx)
     const dir = join(ctx.host.projectRoot, String((args as { path?: unknown } | null)?.path ?? 'wiki/decisions'))
+    if (!dir.startsWith(`${ctx.host.projectRoot}/`)) throw new Error('The folder must be inside this project')
     const { setting, token, keys, list, decisions } = await ready(ctx.host)
     const have = new Set(decisionsOf(stateOf(ctx.host), setting, keys, decisions).map((d) => d.ref))
     const found = await waitingPages(ctx.host.projectRoot, dir)
@@ -1400,7 +1421,7 @@ export const actions = {
     const { setting, keys, decisions } = await ready(ctx.host)
     const d = decisionsOf(stateOf(ctx.host), setting, keys, decisions).find((x) => x.ref === ref)
     if (!d) throw new Error('No such decision')
-    if (keys.device) await confirmed(ctx.host, setting, keys, args, { op: 'writeToRepo', ref, file: d.file })
+    if (keys.device) await confirmed(ctx.host, setting, keys, args, { op: 'writeToRepo', ref, file: d.file, text: decisionFile(d) })
     return { conversation: await writeDecision(ctx.host, d) }
   },
   /**
@@ -1459,6 +1480,7 @@ export const actions = {
   async hubKey(args: unknown, ctx: ActionContext) {
     personOnly(ctx)
     const code = (args as { code?: unknown } | null)?.code
+    if (typeof code !== 'string') await passkeyFor(ctx.host, args, 'hubKey', { project: projectName(ctx.host) })
     const name = `${HUB_PREFIX}${randomBytes(4).toString('hex')}`
     if (typeof code === 'string') {
       const { group, login: _, secret: __, ...invite } = parseInvite(code)
@@ -1483,8 +1505,11 @@ export const actions = {
     const hub = parseHubCode(String((args as { code?: unknown } | null)?.code ?? ''))
     const at = await ready(ctx.host)
     if (!ownersOf(at.list).includes(at.setting.me)) throw new Error('Only an owner adds a hub key')
-    await relayAdmin(at.setting, at.token, 'hubs', { login: hub.name, hash: hub.hash })
-    return changeList(ctx.host, at, { ...at.list, hubs: [...(at.list.hubs ?? []).filter((h) => h.name !== hub.name), { name: hub.name, sign: hub.sign, box: hub.box, by: at.setting.me }] }, args)
+    const added = await changeList(ctx.host, at, { ...at.list, hubs: [...(at.list.hubs ?? []).filter((h) => h.name !== hub.name), { name: hub.name, sign: hub.sign, box: hub.box, by: at.setting.me }] }, args)
+    await relayAdmin(at.setting, at.token, 'hubs', { login: hub.name, hash: hub.hash }).catch((error: unknown) => {
+      throw new Error(`${hub.name} is on the member list, but the relay did not take its token (${(error as Error).message}): press Add hub key again`)
+    })
+    return added
   },
   async image(args: unknown, ctx: ActionContext) {
     const { card, n } = (args ?? {}) as { card?: unknown; n?: unknown }
@@ -1548,8 +1573,9 @@ export const actions = {
     return view(ctx.host)
   },
   /** Moves this project's hub to this machine: a new signed hub record every member sees; the old owner's agents stop sending. */
-  async takeover(_args: unknown, ctx: ActionContext) {
+  async takeover(args: unknown, ctx: ActionContext) {
     personOnly(ctx)
+    await passkeyFor(ctx.host, args, 'takeover', { project: projectName(ctx.host) })
     const { setting, list, hubs } = await ready(ctx.host)
     const project = projectName(ctx.host)
     const runs = hubOwner(hubs, slotOf(setting.group, project))

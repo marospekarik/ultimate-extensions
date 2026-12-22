@@ -357,3 +357,19 @@ test('the import takes only decision pages that still wait on a founder, and a d
   assert.match(file, /owner: maros\ndue: 2027-01-10\nstatus: open/)
   assert.match(file, /\*\*Why:\*\* cheaper/)
 })
+
+test('a decision follow-up counts only as the next version, from a member who was asked: a huge n locks nothing', async () => {
+  const { decisionsOf } = await import('../server.ts')
+  const body = { project: 'proj', branch: '#1', text: 't', questions, picks: [], brief: 'b', rule: 'all' }
+  const readers = [{ name: 'maros', sign: me.sign, box: me.box }, { name: 'vavo', sign: vavo.sign, box: vavo.box }]
+  const share = signWire<Extract<Wire, { kind: 'share' }>>({ v: 1, kind: 'share', group: 'g', by: 'vavo', at: 'a', card: 'c-dec', rev: 1, to: ['maros'], decider: 'maros', seal: seal([Buffer.from(JSON.stringify(body))], readers, aadOf('g', 'share-c-dec-1')) }, vavo)
+  const answer = signWire<Extract<Wire, { kind: 'answer' }>>({ v: 1, kind: 'answer', group: 'g', by: 'maros', at: 'b', card: 'c-dec', rev: 1, seal: seal([Buffer.from(JSON.stringify({ answers: [{ question: 'Which?', answer: 'A' }] }))], readers, aadOf('g', 'answer-c-dec-1-maros')) }, me)
+  const follow = (n: number, status: string) => signWire<Extract<Wire, { kind: 'decision' }>>({ v: 1, kind: 'decision', group: 'g', by: 'vavo', at: 'c', ref: 'c-dec', n, seal: seal([Buffer.from(JSON.stringify({ status }))], readers, aadOf('g', `decision-c-dec-${n}`)) }, vavo)
+  for (const w of [share, answer]) records().set(w.id, w)
+  const setting = { relay: '', group: 'g', clientId: '', github: '', projects: ['proj'], me: 'maros', creator: 'maros', creatorFingerprint: fingerprint(me), hubs: {} }
+  const state = host.resource('circle.state', () => undefined) as never
+  const read = (ds: Wire[]) => decisionsOf(state, setting as never, me, ds as never).find((d) => d.ref === 'c-dec')!
+  assert.equal(read([follow(Number.MAX_SAFE_INTEGER, 'reversed')]).status, 'open')
+  const two = read([follow(2, 'done'), follow(Number.MAX_SAFE_INTEGER, 'reversed')])
+  assert.deepEqual([two.status, two.n], ['done', 2])
+})

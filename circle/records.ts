@@ -94,6 +94,23 @@ export type Assertion = { id: string; ad: string; cd: string; sig: string }
 export type Passkey = { id: string; key: string; alg: number; rp: string }
 /** What a `decision` record carries in its seal: the follow-up of a decided card, or decisions imported from a repo. */
 export type DecisionBody = { owner?: string; due?: string; status: Status; note?: string; agree?: boolean; imported?: Imported[] }
+const line = (v: unknown, max = 300) => typeof v === 'string' && v.length <= max && !/[\r\n]/.test(v)
+const names = (v: unknown) => Array.isArray(v) && v.length <= 20 && v.every((n) => typeof n === 'string' && NAME.test(n))
+/** A sealed decision body, or undefined when any field is missing or not what it says: no field reaches a file unchecked. */
+export function parseDecisionBody(text: string): DecisionBody | undefined {
+  let v: DecisionBody
+  try {
+    v = JSON.parse(text) as DecisionBody
+  } catch {
+    return undefined
+  }
+  if (!v || typeof v !== 'object' || !['open', 'done', 'reversed'].includes(v.status)) return undefined
+  if (v.owner !== undefined && !(typeof v.owner === 'string' && NAME.test(v.owner))) return undefined
+  if (v.due !== undefined && !(typeof v.due === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.due))) return undefined
+  if (v.note !== undefined && !(typeof v.note === 'string' && v.note.length <= NOTE_MAX)) return undefined
+  if (v.imported !== undefined && !(Array.isArray(v.imported) && v.imported.length <= 200 && v.imported.every((i) => i && line(i.path) && /^[\w./-]+\.md$/.test(i.path) && !i.path.split('/').includes('..') && line(i.title) && typeof i.text === 'string' && i.text.length <= BRIEF_MAX && names(i.approved) && names(i.awaiting) && typeof i.at === 'string' && /^\d{4}-\d{2}-\d{2}T00:00:00Z$/.test(i.at)))) return undefined
+  return v
+}
 /** A refused person-only action that waits for the passkey: this prefix, then the JSON of `PasskeyNeed`. */
 export const PASSKEY_NEED = 'circle-passkey:'
 export type PasskeyNeed = { ticket: string; challenge: string; ids: { id: string; rp: string }[] }
@@ -233,10 +250,10 @@ export function parseWire(text: string): Wire | undefined {
   const pk = v.pk as Assertion | undefined
   if (pk !== undefined && !(pk && [pk.id, pk.ad, pk.cd, pk.sig].every(str))) return undefined
   const passkeys = v.passkeys as Passkey[] | undefined
-  if (v.kind === 'device') return str(v.device) && DEVICE.test(v.device) && Number.isInteger(v.n) && str(v.sign) && str(v.label) && Array.isArray(passkeys) && passkeys.every((p) => p && str(p.id) && str(p.key) && Number.isInteger(p.alg) && str(p.rp)) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'device') return str(v.device) && DEVICE.test(v.device) && Number.isInteger(v.n) && (v.n as number) >= 1 && str(v.sign) && str(v.label) && Array.isArray(passkeys) && passkeys.every((p) => p && str(p.id) && str(p.key) && Number.isInteger(p.alg) && str(p.rp)) ? (v as unknown as Wire) : undefined
   if (v.kind === 'revoke') return str(v.device) && DEVICE.test(v.device) ? (v as unknown as Wire) : undefined
-  if (v.kind === 'vault') return str(v.rk) && !!v.box && str((v.box as Seal['parts'][number]).iv) && str((v.box as Seal['parts'][number]).ct) ? (v as unknown as Wire) : undefined
-  if (v.kind === 'decision') return str(v.ref) && CARD_ID.test(v.ref) && Number.isInteger(v.n) && sealOk(v.seal) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'vault') return str(v.rk) && /^[A-Za-z0-9_-]{43}$/.test(v.rk) && !!v.box && str((v.box as Seal['parts'][number]).iv) && str((v.box as Seal['parts'][number]).ct) ? (v as unknown as Wire) : undefined
+  if (v.kind === 'decision') return str(v.ref) && CARD_ID.test(v.ref) && Number.isInteger(v.n) && (v.n as number) >= 1 && sealOk(v.seal) ? (v as unknown as Wire) : undefined
   if (v.kind === 'members' || v.kind === 'propose') {
     const list = v.list as Members
     if (!list || typeof list.version !== 'number' || !str(list.creator) || !Array.isArray(list.members)) return undefined
@@ -266,6 +283,7 @@ export function writeRefusal(w: Wire, at: { group: string; login: string; owners
   if (w.id !== idOf(w)) return 'the record id does not match its contents'
   if (w.by !== at.login) return `a token of ${at.login} writes only records by ${at.login}`
   if ((w.kind === 'device' || w.kind === 'vault') && !at.members.includes(at.login)) return 'only a member certifies a device or stores his key vault'
+  if (w.kind === 'hub' && !at.hubs.includes(at.login)) return 'only a hub key runs a hub'
   if (at.hubs.includes(at.login) && w.kind !== 'share' && w.kind !== 'closed' && w.kind !== 'hub') return 'a hub key only sends cards, closes them and runs a hub'
   if (w.kind === 'join') return undefined
   if (w.kind === 'members' || w.kind === 'propose') return at.owners.includes(at.login) ? undefined : `only an owner (${at.owners.map((o) => `@${o}`).join(', ')}) changes the member list`

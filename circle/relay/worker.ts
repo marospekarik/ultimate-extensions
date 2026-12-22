@@ -61,8 +61,11 @@ export class Group extends DurableObject<Env> {
     return this.sql.exec<Login>('SELECT login, id, avatar FROM tokens WHERE hash = ?', hash).toArray()[0] ?? this.sql.exec<Login>('SELECT login, id, avatar, device FROM devices WHERE hash = ?', hash).toArray()[0]
   }
 
-  /** A relay token for one device of `who`: removing that device deletes only it. */
+  /** A relay token for one device of `who`, certified on the log and not removed: removing that device deletes only it. */
   async deviceToken(who: { login: string; id: number; avatar: string }, device: string) {
+    const key = this.latest()?.members.find((m) => m.name === who.login)?.sign
+    const live = key && this.authWith({ id: '', kind: 'join' } as unknown as Wire).devices(who.login, key).some((d) => d.device === device && !d.removed)
+    if (!live) throw new Error(`device ${device} of @${who.login} is not certified on the log, or was removed`)
     const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
     this.sql.exec('INSERT OR REPLACE INTO devices (hash, login, device, id, avatar) VALUES (?, ?, ?, ?, ?)', await sha256(token), who.login, device, who.id, who.avatar)
     return token
@@ -70,8 +73,9 @@ export class Group extends DurableObject<Env> {
 
   /** The device certificates and revocations on the log, then `record`: who may sign what. */
   authWith(record: Wire) {
-    const rows = this.sql.exec<{ body: string }>("SELECT body FROM records WHERE id LIKE 'device-%' OR id LIKE 'revoke-%' OR id LIKE 'vault-%' ORDER BY seq").toArray()
-    return deviceAuth([...rows.map((r) => JSON.parse(r.body) as Wire), record])
+    const rows = this.sql.exec<{ body: string }>("SELECT body FROM records WHERE id LIKE 'device-%' OR id LIKE 'revoke-%' OR id LIKE 'vault-%' OR id LIKE 'propose-%' ORDER BY seq").toArray()
+    const list = this.latest()
+    return deviceAuth([...rows.map((r) => JSON.parse(r.body) as Wire), record], (name) => list?.members.find((m) => m.name === name)?.sign)
   }
 
   after(seq: number) {
@@ -92,16 +96,16 @@ export class Group extends DurableObject<Env> {
     if (known && known.id !== user.id) return json({ error: `@${login} belonged to another GitHub account here; ask an owner to remove the old member first` }, 403)
     const link = typeof invite === 'string' ? this.sql.exec<{ hash: string; login: string; expires: number; used_by: number | null }>('SELECT * FROM links WHERE hash = ?', await sha256(invite)).toArray()[0] : undefined
     const member = !!known || login === this.creator() || !!this.latest()?.members.some((m) => m.name === login)
+    if (typeof device === 'string' && /^[0-9a-f]{8}$/.test(device)) {
+      if (!member) return json({ error: `@${login} is not a member yet` }, 403)
+      return this.deviceToken({ login, id: user.id, avatar: user.avatar_url }, device).then((token) => json({ token, login, id: user.id, avatar: user.avatar_url, creator: login === this.creator() }), (error: Error) => json({ error: error.message }, 403))
+    }
     if (!member) {
       if (!link) return json({ error: `@${login} is not invited to this circle; ask an owner for an invite link` }, 403)
       if (link.login !== login) return json({ error: `this invite is for @${link.login}, not @${login}` }, 403)
       if (link.expires < Date.now()) return json({ error: 'this invite expired; ask an owner for a new link' }, 403)
       if (link.used_by !== null && link.used_by !== user.id) return json({ error: 'this invite was used already; ask an owner for a new link' }, 403)
       this.sql.exec('UPDATE links SET used_by = ? WHERE hash = ?', user.id, link.hash)
-    }
-    if (typeof device === 'string' && /^[0-9a-f]{8}$/.test(device)) {
-      if (!known && !member) return json({ error: `@${login} is not a member yet` }, 403)
-      return json({ token: await this.deviceToken({ login, id: user.id, avatar: user.avatar_url }, device), login, id: user.id, avatar: user.avatar_url, creator: login === this.creator() })
     }
     const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
     this.sql.exec('INSERT OR REPLACE INTO tokens (login, hash, id, avatar) VALUES (?, ?, ?, ?)', login, await sha256(token), user.id, user.avatar_url)
@@ -116,9 +120,10 @@ export class Group extends DurableObject<Env> {
     if (url.pathname.endsWith('/devtoken') && request.method === 'POST') {
       const { device } = (await request.json().catch(() => ({}))) as { device?: unknown }
       if (typeof device !== 'string' || !/^[0-9a-f]{8}$/.test(device) || member.device) return json({ error: 'a person token trades for one device token' }, 400)
-      const token = await this.deviceToken(member, device)
-      this.sql.exec('DELETE FROM tokens WHERE login = ?', member.login)
-      return json({ token })
+      return this.deviceToken(member, device).then((token) => {
+        this.sql.exec('DELETE FROM tokens WHERE login = ?', member.login)
+        return json({ token })
+      }, (error: Error) => json({ error: error.message }, 403))
     }
     const admin = ['/revoke', '/invites', '/hubs'].find((p) => url.pathname.endsWith(p))
     if (admin) {
@@ -138,6 +143,7 @@ export class Group extends DurableObject<Env> {
       if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return json({ error: 'hash is the SHA-256 of the secret, in hex' }, 400)
       if (admin === '/hubs') {
         if (!name.startsWith('hub--')) return json({ error: 'a hub name starts with hub--' }, 400)
+        if (!this.latest()?.hubs?.some((h) => h.name === name)) return json({ error: `${name} is not on the member list: an owner adds it there first` }, 403)
         this.sql.exec('INSERT OR REPLACE INTO tokens (login, hash, id, avatar) VALUES (?, ?, 0, ?)', name, hash, '')
         return json({ hub: name })
       }

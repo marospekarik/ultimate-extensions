@@ -135,14 +135,16 @@ const unb64url = (s: string) => Buffer.from(s, 'base64url')
  */
 export function assertionRefusal(a: Assertion, p: Passkey, challenge: string): string | undefined {
   if (a.id !== p.id) return 'an unknown passkey'
-  let cd: { type?: string; challenge?: string; origin?: string }
+  let cd: { type?: unknown; challenge?: unknown; origin?: unknown; crossOrigin?: unknown } | null
   try {
     cd = JSON.parse(unb64url(a.cd).toString('utf8')) as typeof cd
   } catch {
     return 'unreadable client data'
   }
-  if (cd.type !== 'webauthn.get' || cd.challenge !== challenge) return 'the passkey approved something else'
-  if (!cd.origin || new URL(cd.origin).hostname !== p.rp) return `the passkey was used on ${cd.origin}, not ${p.rp}`
+  if (!cd || typeof cd !== 'object' || cd.type !== 'webauthn.get' || cd.challenge !== challenge) return 'the passkey approved something else'
+  const origin = typeof cd.origin === 'string' ? URL.parse(cd.origin) : null
+  if (!origin || origin.hostname !== p.rp || !(origin.protocol === 'https:' || (origin.protocol === 'http:' && p.rp === 'localhost')) || cd.crossOrigin === true) return `the passkey was used on ${String(cd.origin)}, not ${p.rp}`
+  if (![-7, -8, -257].includes(p.alg)) return 'a passkey algorithm circle does not accept'
   const ad = unb64url(a.ad)
   if (ad.length < 37 || !ad.subarray(0, 32).equals(createHash('sha256').update(p.rp).digest())) return 'authenticator data for another host'
   if ((ad[32]! & 0x05) !== 0x05) return 'the authenticator did not verify the user (no PIN or fingerprint)'
@@ -161,11 +163,13 @@ type DeviceCert = Extract<Wire, { kind: 'device' }>
  * recovery key (`rk`, derived from his recovery code). From then on his records count only when signed by a device
  * key his recovery key certified, and not revoked before them; a
  * person-only record also needs a passkey of that device. A person key copied before the move signs nothing more.
+ * A `revoke` counts only when it passes these checks itself, under the person key `keyOf` gives for its writer.
  * `refusal(w, key)` says why `w` does not count with `key` as its writer's person key.
  */
-export function deviceAuth(log: Iterable<Wire>) {
+export function deviceAuth(log: Iterable<Wire>, keyOf: (name: string) => string | undefined = () => undefined) {
   const certs: DeviceCert[] = []
   const vaults: Extract<Wire, { kind: 'vault' }>[] = []
+  const revokes: Extract<Wire, { kind: 'revoke' }>[] = []
   const revoked = new Map<string, number>()
   const order = new Map<string, number>()
   let i = 0
@@ -173,7 +177,7 @@ export function deviceAuth(log: Iterable<Wire>) {
     order.set(w.id, i++)
     if (w.kind === 'device') certs.push(w)
     if (w.kind === 'vault') vaults.push(w)
-    if (w.kind === 'revoke' && !revoked.has(`${w.by}/${w.device}`)) revoked.set(`${w.by}/${w.device}`, order.get(w.id)!)
+    if (w.kind === 'revoke') revokes.push(w)
   }
   const at = (w: Wire) => order.get(w.id) ?? Infinity
   const vaultOf = (by: string, key: string, before = Infinity) => vaults.find((v) => v.by === by && at(v) < before && !v.dev && signatureOk(v, key))
@@ -210,6 +214,10 @@ export function deviceAuth(log: Iterable<Wire>) {
       const c = certOf(by, d, key)
       return c ? [{ ...c, removed: revoked.has(`${by}/${d}`) }] : []
     })
+  for (const r of revokes) {
+    const key = keyOf(r.by)
+    if (key && !revoked.has(`${r.by}/${r.device}`) && refusal(r, key) === undefined) revoked.set(`${r.by}/${r.device}`, at(r))
+  }
   return { refusal, ok: (w: Wire, key: string) => refusal(w, key) === undefined, devices, certOf: (by: string, device: string, key: string) => certOf(by, device, key), vaultOf: (by: string, key: string) => vaultOf(by, key) }
 }
 export type DeviceAuth = ReturnType<typeof deviceAuth>

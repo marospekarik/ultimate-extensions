@@ -57,7 +57,7 @@ test('a removed device signs nothing more, and the other device keeps working', 
   const draft = withId<Extract<Wire, { kind: 'revoke' }>>({ v: 1, kind: 'revoke', group: 'g', by: 'vavo', at: at(4), dev: phone.id, device: laptop.id })
   const revoke = signWire<Extract<Wire, { kind: 'revoke' }>>({ ...draft, pk: phone.auth.assert(challengeOf(draft)) } as never, phone)
   const late = answer(laptop)
-  const auth = deviceAuth([vault, cert(laptop), cert(phone), revoke, late, answer(phone, 'c-card3')])
+  const auth = deviceAuth([vault, cert(laptop), cert(phone), revoke, late, answer(phone, 'c-card3')], () => person.sign)
   assert.equal(auth.refusal(revoke, person.sign), undefined)
   assert.match(auth.refusal(late, person.sign)!, /was removed/)
   assert.equal(auth.refusal(answer(phone, 'c-card3'), person.sign), undefined)
@@ -78,4 +78,11 @@ test('the recovery code makes the same recovery key on any machine, and a wrong 
   assert.equal(fromCode(code.toUpperCase().replace(/ /g, '  '), person.sign).rk, recovery.rk)
   const words = code.split(' ')
   assert.notEqual(fromCode([...words.slice(0, 11), words[0] === 'acid' ? 'acorn' : 'acid'].join(' '), person.sign).rk, recovery.rk)
+})
+
+test('a revoke with no valid signature or passkey removes nothing: a relay cannot inject one to cut off a device', () => {
+  const unsigned = { ...withId<Extract<Wire, { kind: 'revoke' }>>({ v: 1, kind: 'revoke', group: 'g', by: 'vavo', at: at(4), dev: phone.id, device: laptop.id }), sig: 'AAAA' } as Wire
+  const noPasskey = signWire<Extract<Wire, { kind: 'revoke' }>>({ v: 1, kind: 'revoke', group: 'g', by: 'vavo', at: at(4), dev: phone.id, device: laptop.id } as never, phone)
+  const late = answer(laptop)
+  for (const bad of [unsigned, noPasskey]) assert.equal(deviceAuth([vault, cert(laptop), cert(phone), bad, late], () => person.sign).refusal(late, person.sign), undefined)
 })
