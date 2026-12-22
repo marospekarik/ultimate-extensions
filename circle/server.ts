@@ -289,7 +289,11 @@ type State = {
   /** Each member's latest status per project (`by/slot`), as the relay pushed it; checked when read. */
   statuses: Map<string, Extract<Wire, { kind: 'status' }>>
 }
-const stateOf = (host: ExtensionHost) => host.resource<State>('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve(), tickets: new Map(), statuses: new Map() }))
+const stateOf = (host: ExtensionHost) => {
+  const state = host.resource<State>('circle.state', () => ({ records: new Map(), seq: 0, online: false, opened: new Map(), hashes: new Map([[0, '']]), mv: 0, flushing: Promise.resolve(), tickets: new Map(), statuses: new Map() }))
+  state.statuses ??= new Map()
+  return state
+}
 
 /** A status the relay pushed: the latest per member and project replaces the one before; one with no seal means he stopped sharing. */
 function takeStatus(state: State, group: string, body: string) {
