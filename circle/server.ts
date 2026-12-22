@@ -1038,7 +1038,7 @@ async function continueOnce(host: ExtensionHost, setting: Joined) {
   for (const [req, a] of Object.entries(local.asks)) {
     const q = derived.requests.get(req)
     if (!a.conversation || a.delivered || !q?.end || q.end.kind === 'withdraw') continue
-    await host.need(MessagesApi).send(ROOT_CONVERSATION_ID, { to: `#${a.conversation}`, text: endInput(q), reply: false }, `circle-request-end-${req}`, context)
+    await host.harness().commit((tx) => host.need(ConversationsApi).submitAfter(tx, a.conversation as ConversationId, { type: 'input', content: endInput(q), requestId: `circle-request-end-${req}` }), context)
     await updateLocal(host, (l) => void (l.asks[req] = { ...l.asks[req], delivered: true }))
   }
   for (const [id, s] of Object.entries(local.shared)) {
