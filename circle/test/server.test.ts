@@ -9,7 +9,7 @@ import { afterEach, beforeEach, test } from 'node:test'
 import { fingerprint, newKeys, seal, aadOf, signWire } from '../crypto.ts'
 import type { Keys } from '../crypto.ts'
 import { inviteCode } from '../invite.ts'
-import { writeRefusal } from '../records.ts'
+import { parseWire, writeRefusal } from '../records.ts'
 import type { Question, Wire } from '../records.ts'
 
 const { actions, continueBranches } = await import('../server.ts')
@@ -529,9 +529,10 @@ test('readers refuse a reply from a third member, an end by the wrong side, a re
   let view = await actions.state(undefined, ctx())
   assert.equal(view.asks.find((q) => q.req === 'r-three')!.end, undefined)
   assert.ok(view.refused.some((r) => r.id === 'reply-r-three-1' && /may not result/.test(r.why)))
-  replyBy('vavo', vavo, 'r-three', 3, { kind: 'note', text: 'skipped 2' })
-  view = await actions.state(undefined, ctx())
-  assert.ok(view.refused.some((r) => r.id === 'reply-r-three-3' && /out of order/.test(r.why)))
+  await actions.reply({ req: 'r-three', kind: 'decline', text: 'not now' }, ctx())
+  assert.equal(posted().at(-1)!.id, 'reply-r-three-2', 'a refused reply does not block the next number')
+  const bad = { ...signWire<Extract<Wire, { kind: 'request' }>>({ v: 1, kind: 'request', group: 'g', by: 'vavo', at: '!', req: 'r-bad', to: 'maros', seal: sealedFor('request-r-bad', {}) }, vavo) }
+  assert.equal(parseWire(JSON.stringify(bad)), undefined, 'a request with a time that is not ISO is refused')
   for (let i = 0; i < 21; i++) vavoAsks(`r-flood-${String(i).padStart(2, '0')}`, stamp(100 - i))
   view = await actions.state(undefined, ctx())
   assert.equal(view.asks.filter((q) => q.req.startsWith('r-flood')).length, 20)

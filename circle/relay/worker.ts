@@ -198,7 +198,7 @@ export class Group extends DurableObject<Env> {
     const key = [...(list?.members ?? []), ...(list?.hubs ?? [])].find((m) => m.name === record.by)?.sign
     const listWhy = record.kind === 'members' ? listRefusal(list, record, this.creator(), auth.ok) : undefined
     const keyWhy = record.kind === 'join' || record.kind === 'members' || (!key && record.kind === 'propose') ? undefined : key ? auth.refusal(record, key) : 'not a member'
-    const late = (record.kind === 'request' || record.kind === 'reply') && Math.abs(Date.parse(record.at) - Date.now()) > 10 * 60_000 ? 'the record time is more than 10 minutes off: check the clock of this machine' : undefined
+    const late = (record.kind === 'request' || record.kind === 'reply') && !(Math.abs(Date.parse(record.at) - Date.now()) <= 10 * 60_000) ? 'the record time is more than 10 minutes off: check the clock of this machine' : undefined
     const day = new Date(Date.now() - 86_400_000).toISOString()
     const flood = record.kind === 'request' && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM records WHERE id LIKE 'request-%' AND json_extract(body, '$.by') = ? AND json_extract(body, '$.at') > ?", member.login, day).one().n >= REQUESTS_PER_DAY ? `at most ${REQUESTS_PER_DAY} requests a day` : undefined
     if (why || listWhy || keyWhy || late) return json({ error: why ?? listWhy ?? keyWhy ?? late }, 403)

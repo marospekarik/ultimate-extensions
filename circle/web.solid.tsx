@@ -1216,7 +1216,7 @@ function CircleSummary() {
 const ENDED: { [k: string]: string } = { result: 'sent it back', decline: 'declined', withdraw: 'withdrew it' }
 const SCOPES: { [s in Scope]: { label: string; line: (v: View) => string } } = {
   read: { label: 'Read and answer', line: (v) => `${v.project} · ${v.agentModel ?? 'your default model'} · reads files only: no edits, commands or network` },
-  work: { label: 'Work in a worktree', line: (v) => `${v.project} · ${v.agentModel ?? 'your default model'} · its own worktree, normal tools; it lands nothing and messages nobody` },
+  work: { label: 'Work in a worktree', line: (v) => `${v.project} · ${v.agentModel ?? 'your default model'} · its own worktree; reads, edits and runs commands there. Check its work before you send it back` },
 }
 
 /** A new request to one member, or an agent's draft the person reviews and sends. */

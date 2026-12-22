@@ -348,6 +348,7 @@ export function parseWire(text: string): Wire | undefined {
   if (v.kind === 'revoke') return str(v.device) && DEVICE.test(v.device) ? (v as unknown as Wire) : undefined
   if (v.kind === 'vault') return str(v.rk) && /^[A-Za-z0-9_-]{43}$/.test(v.rk) && !!v.box && str((v.box as Seal['parts'][number]).iv) && str((v.box as Seal['parts'][number]).ct) ? (v as unknown as Wire) : undefined
   if (v.kind === 'decision') return str(v.ref) && CARD_ID.test(v.ref) && Number.isInteger(v.n) && (v.n as number) >= 1 && sealOk(v.seal) ? (v as unknown as Wire) : undefined
+  if ((v.kind === 'request' || v.kind === 'reply') && !ISO.test(v.at)) return undefined
   if (v.kind === 'request') return str(v.req) && CARD_ID.test(v.req) && str(v.to) && NAME.test(v.to) && sealOk(v.seal) ? (v as unknown as Wire) : undefined
   if (v.kind === 'reply') return str(v.req) && CARD_ID.test(v.req) && Number.isInteger(v.n) && (v.n as number) >= 1 && (v.n as number) <= REPLIES_MAX && sealOk(v.seal) ? (v as unknown as Wire) : undefined
   if (v.kind === 'status') return str(v.slot) && /^[0-9a-f]{16}$/.test(v.slot) && (v.seal === undefined || sealOk(v.seal)) ? (v as unknown as Wire) : undefined
