@@ -173,9 +173,9 @@ export const STATUS_ITEMS = 5
  * What a person invited with `role` will see, in words, from the policy in force and this project's share switches.
  * Built from switches only, never from a card or a title, so any caller may read it.
  */
-export function inviteSees(role: 'member' | 'observer', policy: Policy, share: Share, project: string): string[] {
+export function inviteSees(role: 'member' | 'observer', policy: Policy, share: Share, project: string, me: string): string[] {
   const parts = share.on ? (['waits', 'landed', 'decided', 'titles', 'goal'] as const).filter((k) => share[k] && (policy.statusTitles || (k !== 'titles' && k !== 'goal'))) : []
-  const mine = `Your status from ${project}: ${parts.length ? parts.join(', ') : 'nothing, sharing is off'}`
+  const mine = `@${me}'s status from ${project}: ${parts.length ? parts.join(', ') : 'nothing, sharing is off'}`
   const statuses = policy.statusTitles ? 'Team statuses, as each member shares them' : 'Team statuses as counts and times, with no titles (policy)'
   const never = 'Never your files, your machine, your agents or your model subscriptions'
   if (role === 'observer')

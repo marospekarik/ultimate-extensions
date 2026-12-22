@@ -826,7 +826,7 @@ async function view(host: ExtensionHost): Promise<View> {
     : []
   if (!member) return { ...common, stage: 'waiting', requests }
   const invites = owner ? Object.entries(local.invites).filter(([login, i]) => i.expires > now() && !list?.members.some((m) => m.name === login)).map(([login, i]) => ({ login, ...i })) : []
-  const sees = owner ? { member: inviteSees('member', policy.policy, shareOf(setting, project), project), observer: inviteSees('observer', policy.policy, shareOf(setting, project), project) } : undefined
+  const sees = owner ? { member: inviteSees('member', policy.policy, shareOf(setting, project), project, setting.me), observer: inviteSees('observer', policy.policy, shareOf(setting, project), project, setting.me) } : undefined
   const enabled = setting.projects.includes(project)
   const first = setting.projects[0] === project
   const incoming = [...cards.values()]
