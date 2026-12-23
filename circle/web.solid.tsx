@@ -21,7 +21,7 @@ import { InboxItems } from '@/../../extensions/inbox/points.web.ts'
 import { openSettings, settingsSection } from '@/../../extensions/settings/ui.solid.tsx'
 import { ListAction } from '@/../../extensions/projects/refs.ts'
 import { projectHref } from '@/../../extensions/projects/ui.solid.tsx'
-import { cardMessageId, decidesText, PASSKEY_NEED, POLICY_SWITCHES, RULES, shortPicks } from './records.ts'
+import { cardMessageId, decidesText, PASSKEY_NEED, POLICY_SWITCHES, RULES, sendWarning, shortPicks } from './records.ts'
 import type { Answer, Passkey, PasskeyNeed, Policy, Release, Rule, Share as ShareSwitches, Status, StatusBody, StatusPart, Team, TeamRow } from './records.ts'
 import { CircleChanged } from './refs.ts'
 import type { Role } from './invite.ts'
@@ -138,6 +138,13 @@ async function newPasskey(me: string): Promise<Passkey> {
 
 const row = 'flex w-full items-start gap-2 border-t border-border/60 px-3 py-2 text-left font-mono text-[0.6875rem] font-normal whitespace-normal'
 const cap = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+
+/** Amber lines about versions: a member who is behind, this machine, or who will not see what the person sends. */
+function VersionLines(props: { lines: string[]; data: string }) {
+  return <For each={props.lines}>{(l) => <p class="flex items-start gap-1.5 text-[0.75rem] text-amber-700 dark:text-amber-400" {...{ [`data-circle-${props.data}`]: true }}><CircleAlert class="mt-0.5 size-3.5 shrink-0" /> {l}</p>}</For>
+}
+/** The send warnings for `names` on a record of `kind`: only for a member whose circle is older than that kind. */
+const warnings = (v: View | undefined, names: string[], kind: string, what: string) => names.flatMap((n) => sendWarning(n, v?.versions?.running[n], kind, what) ?? [])
 
 function useView() {
   const changes = useEvents({ events: [CircleChanged], limit: 1 })
@@ -662,6 +669,7 @@ function CircleSettings() {
                 ? 'One owner adds or removes members. Owner changes need both owners. A lost key is replaced with its recovery code.'
                 : 'One owner adds or removes members. Owner changes need two owners.'}
           </p>
+          <VersionLines lines={v()?.versions?.own ?? []} data="own-version" />
           <For each={v()?.members ?? []}>
             {(m: Person) => (
               <div class="flex flex-wrap items-center gap-2.5 py-1" data-circle-member={m.name}>
@@ -691,6 +699,7 @@ function CircleSettings() {
               </div>
             )}
           </For>
+          <VersionLines lines={(v()?.versions?.behind ?? []).map((b) => b.line)} data="behind" />
           <Show when={notice()}><p class="flex items-center gap-1.5 text-amber-600"><Clock class="size-3.5" /> {notice()}</p></Show>
         </div>
       </Show>
@@ -1228,6 +1237,7 @@ function TeamBrief() {
       {(t) => (
         <div class="flex flex-col gap-3" data-circle-team>
           <h2 class="font-medium">Team brief · {t().group}</h2>
+          <VersionLines lines={(t().behind ?? []).map((b) => b.line)} data="behind" />
           <Group title="Waits on me" rows={t().waitsOnMe} who empty="Nothing waits on you." />
           <section class="overflow-hidden rounded-lg border border-border/70 bg-card/60">
             <h3 class="px-3 py-2 font-medium">Waits on others</h3>
@@ -1352,6 +1362,7 @@ function AskForm(props: { view: View; draft?: Draft; done?: () => void }) {
         </Show>
         <span class="font-mono text-[0.6875rem] text-muted-foreground">Nothing runs on his machine until he presses a button.</span>
       </div>
+      <VersionLines lines={warnings(props.view, [who()], 'request', 'request')} data="send-warning" />
       <Show when={error()}><p class="flex items-center gap-1.5 text-error" data-circle-error><CircleAlert class="size-3.5" /> {error()}</p></Show>
     </div>
   )
@@ -1410,7 +1421,8 @@ function PolicySettings(props: { view: View }) {
           </Show>
           <p class="mt-1.5 font-mono text-[0.6875rem] text-muted-foreground">{tried.data()?.loosens && tried.data()!.owners > 1 ? 'This loosens a rule: a second owner co-signs it before it counts.' : 'This tightens the rules: your signature is enough.'}</p>
         </div>
-        <div class="flex gap-2 border-t border-border/60 px-3 py-2.5">
+        <div class="flex flex-wrap gap-2 border-t border-border/60 px-3 py-2.5">
+          <div class="basis-full empty:hidden"><VersionLines lines={warnings(props.view, props.view.members.map((m) => m.name).filter((n) => n !== props.view.me), 'policy', 'policy')} data="send-warning" /></div>
           <Button size="sm" class="max-md:h-11" onClick={save} data-circle-policy-save data-agent-confirm="Signs a new team policy"><ShieldCheck class="size-3.5" /> {tried.data()?.loosens && tried.data()!.owners > 1 ? 'Propose' : 'Sign'}</Button>
           <Button size="sm" variant="ghost" class="max-md:h-11" onClick={() => setDraft(undefined)}>Cancel</Button>
         </div>
