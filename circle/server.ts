@@ -28,7 +28,7 @@ import type { Policy, PolicyAt, ReplyKind, RequestBody, Share, StatusBody, Statu
 import { SubmissionLanded } from '@/../../extensions/workspaces/api.ts'
 import { UserInputEvent } from '@/../../shared/events.ts'
 import { answersWrong, BRIEF_MAX, CARD_ID, HUB_PREFIX, NAME, ownersChanged, ownersOf, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, hubOwner, idOf, canonical, limited, NOTE_MAX, PASSKEY_KINDS, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
-import { behindLine, FEATURES, lackLine, newer, PASSKEY_NEED, softwareOf, VERSIONED } from './records.ts'
+import { behindLine, FEATURES, lackLine, newer, PASSKEY_NEED, softwareOf } from './records.ts'
 import type { Lack, PasskeyNeed, Running, Software } from './records.ts'
 import type { Answer, AnswerBody, Assertion, DecisionBody, End, Github, Given, Head, Imported, Member, Members, Passkey, Release, Rule, ShareBody, Status, Wire } from './records.ts'
 import { WorkspacesApi } from '@/../../extensions/workspaces/api.ts'
@@ -388,7 +388,7 @@ const headOf = (host: ExtensionHost): Head => {
 const mine = async <W extends Wire>(host: ExtensionHost, setting: Joined, keys: Keys, fields: Omit<W, 'v' | 'group' | 'by' | 'at' | 'head' | 'id' | 'sig' | 'dev' | 'pk'>, args?: unknown) => {
   if (!OBSERVER_KINDS.has(fields.kind as string) && (await observing(host, setting))) throw new Error('You observe this team: you read what is sealed for you, and you change nothing')
   const dev = !isHub(setting.me) && keys.device ? { dev: keys.device.id } : {}
-  const draft = withId<W>({ v: 1, group: setting.group, by: setting.me, at: now(), head: headOf(host), sw: await softwareHere(host), ...dev, ...fields } as unknown as Omit<W, 'id' | 'sig'>)
+  const draft = withId<W>({ v: 1, group: setting.group, by: setting.me, at: now(), head: headOf(host), ...dev, ...fields, sw: await softwareHere(host) } as unknown as Omit<W, 'id' | 'sig'>)
   const signed = dev.dev && PASSKEY_KINDS.has(draft.kind) ? await confirmed(host, setting, keys, args, draft) : draft
   return signWire<W>(signed as unknown as Omit<W, 'id' | 'sig'>, isHub(setting.me) ? (keys as Required<Keys>) : signerOf(keys))
 }
@@ -505,16 +505,16 @@ async function marketNeeds(host: ExtensionHost): Promise<{ fits: boolean; newest
   return { fits: versions.some((v) => sdk(v) <= level), newest: newest.version, ...(sdk(newest) > level && first ? { needs: first } : {}) }
 }
 /**
- * The member lines (who is behind, what he misses, what he must do) and this machine's own lines. A version above the
- * Market's newest does not count as the newest, so one member's lie cannot put a false warning on the others.
+ * The member lines (who is behind, what he misses, what he must do) and this machine's own lines. A version above both
+ * this machine's and the Market's newest counts for nothing, so one member's lie cannot put a false warning on the others.
  */
 async function versionsOf(host: ExtensionHost, state: State, setting: Joined, list: Members, auth: DeviceAuth) {
   const running = runningOf(state, setting.group, list, auth)
   const here = await softwareHere(host)
   running[setting.me] = { circle: here.circle, ultimate: here.ultimate, lacks: here.lacks ?? [], floor: here.circle }
   const market = await marketNeeds(host)
-  const claimed = Object.values(running).flatMap((r) => (r.circle && !(market && newer(r.circle, market.newest)) ? [r.circle] : []))
-  const newest = [...claimed, here.circle, VERSIONED].reduce((a, b) => (newer(b, a) ? b : a))
+  const known = market && newer(market.newest, here.circle) ? market.newest : here.circle
+  const newest = [...Object.values(running).flatMap((r) => (r.circle && !newer(r.circle, known) ? [r.circle] : [])), here.circle].reduce((a, b) => (newer(b, a) ? b : a))
   const behind = Object.entries(running).flatMap(([person, r]) => (person === setting.me ? [] : ((line) => (line ? [{ person, line }] : []))(behindLine(person, r, newest, market?.needs))))
   const own = [
     ...(here.lacks ?? []).map((l) => lackLine(l, 'This')),

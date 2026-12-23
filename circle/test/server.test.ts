@@ -764,7 +764,7 @@ const vavoSays = (req: string, sw: unknown) => {
   records().set(w.id, signWire<Extract<Wire, { kind: 'request' }>>({ ...w, sw } as never, vavo))
 }
 
-test('each record carries the writer\'s versions, and a member behind gets one line that names what he misses and the fix', async () => {
+test('each record carries the writer\'s versions; records kept in memory from 0.8.1 (no versions) still give the view, with one line per member behind', async () => {
   await mkdir(join(dir, 'clone/lib'), { recursive: true })
   await writeFile(join(dir, 'clone/lib/extension-settings.ts'), 'no require support here')
   await actions.setPolicy({ policy: { ...POLICY, ownerDecides: true } }, ctx())
@@ -793,6 +793,7 @@ test('a malformed or huge version is unknown, never a crash, and a version above
   await mkdir(join(dir, 'project-home/marketplace'), { recursive: true })
   await writeFile(join(dir, 'project-home/marketplace/cache.json'), JSON.stringify({ catalogue: { compat: { levels: [{ level: 1, from: 'v2026.12.0' }, { level: 3, from: 'v2026.12.9' }] }, extensions: [{ id: 'circle', versions: [{ version: '0.8.1', sdk: '>=1' }, { version: '0.8.2', sdk: '>=3' }] }] } }))
   vavoSays('r-lie', { circle: '9.0.0', ultimate: '2026.12.2' })
+  vavoSays('r-lie2', { circle: '9.0.1', ultimate: '2026.12.2' })
   const lied = await actions.state(undefined, ctx())
   assert.deepEqual(lied.versions!.behind, [], 'his own lie only hides his own line')
   assert.match(lied.versions!.own.join(' '), /circle 0\.8\.2 in the Market needs Ultimate v2026\.12\.9 or later/)
