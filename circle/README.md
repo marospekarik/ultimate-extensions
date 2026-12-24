@@ -80,6 +80,13 @@ rule you picked is met, with every answer in one input.
   team text is data). A person reviews it and presses **Add it to the repo**: a branch commits it to the file Pi loads
   for the project (`AGENTS.md`, or `CLAUDE.md` when only that one exists), in a marked section, and the project's
   lander merges it or opens a pull request. Every member's agents then load it with the repo.
+- **Versions (v0.8.2).** Each record a machine signs carries `sw`: its circle version, its Ultimate version, and the
+  Ultimate features circle needs that it lacks (`extensions.require`, the source-header fix), read from the clone's
+  files. Settings → Circle and the team brief show one line per member who runs an older circle: what he runs, what he
+  misses (requests, team rules, decisions, status, passkeys) and what he must do. A member without `sw` runs a circle
+  older than 0.8.2. The send buttons of a request and a policy name a member who will not see it. Settings → Circle
+  also names what this Ultimate lacks, and says so when the Market has no circle version for it. Only the writer vouches
+  for `sw`, so it drives warnings and never trust or rights; a version above the Market's newest counts for nothing.
 - **Keys.** Ed25519 (signs) and X25519 (opens cards), in `~/.ultimate/circle/keys.json`; the relay token per group in
   `~/.ultimate/circle/token-<group>`. Both mode 0600, written atomically. A lock makes the keys once, even when
   several projects sign in at the same time. A damaged file stops circle with its path; it is never replaced.

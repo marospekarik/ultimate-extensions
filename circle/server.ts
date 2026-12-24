@@ -28,8 +28,8 @@ import type { Policy, PolicyAt, ReplyKind, RequestBody, Share, StatusBody, Statu
 import { SubmissionLanded } from '@/../../extensions/workspaces/api.ts'
 import { UserInputEvent } from '@/../../shared/events.ts'
 import { answersWrong, BRIEF_MAX, CARD_ID, HUB_PREFIX, NAME, ownersChanged, ownersOf, circleInput, deviceUrlOk, DUE_MAX_DAYS, endOf, GROUP, hubOwner, idOf, canonical, limited, NOTE_MAX, PASSKEY_KINDS, parseAnswerBody, parseShareBody, parseWire, relayOk, RULES, signedBytes } from './records.ts'
-import { PASSKEY_NEED } from './records.ts'
-import type { PasskeyNeed } from './records.ts'
+import { behindLine, FEATURES, lackLine, newer, PASSKEY_NEED, softwareOf } from './records.ts'
+import type { Lack, PasskeyNeed, Running, Software } from './records.ts'
 import type { Answer, AnswerBody, Assertion, DecisionBody, End, Github, Given, Head, Imported, Member, Members, Passkey, Release, Rule, ShareBody, Status, Wire } from './records.ts'
 import { WorkspacesApi } from '@/../../extensions/workspaces/api.ts'
 import { hostDefault } from '@/../../lib/agents.ts'
@@ -78,6 +78,23 @@ type Joined = Setting & { me: string; creator: string; creatorFingerprint: strin
 const joined = (s: Setting): s is Joined => !!(s.me && s.creator && s.creatorFingerprint)
 
 const dataDir = (host: ExtensionHost) => join(host.userHome, '.ultimate/circle')
+
+/**
+ * What this machine runs, read once per load from files only, with no core change: circle's own manifest, Ultimate's
+ * package.json, and two features read from the clone's source: `extensions.require` and the source-header fix. A
+ * source file that is not there claims no lack.
+ */
+const softwareCache = new Map<string, Promise<Software>>()
+const softwareHere = (host: ExtensionHost) => {
+  const cached = softwareCache.get(host.ultimateRoot) ?? (async () => {
+    const text = (path: string) => readFile(join(host.ultimateRoot, path), 'utf8').catch((error: unknown) => (isMissing(error) ? undefined : Promise.reject(error)))
+    const [manifest, pkg, settings, security] = await Promise.all([readFile(join(import.meta.dirname, 'ultimate.json'), 'utf8'), text('package.json'), text('lib/extension-settings.ts'), text('server/request-security.ts')])
+    const lacks: Lack[] = [...(settings === undefined || settings.includes('extensions.require') ? [] : ['require' as const]), ...(security === undefined || /\[SOURCE_HEADER\] === 'person'/.test(security) ? [] : ['source' as const])]
+    return { circle: String(JSON.parse(manifest).version), ultimate: String(JSON.parse(pkg ?? '{}').version ?? 'unknown'), ...(lacks.length ? { lacks } : {}) }
+  })()
+  softwareCache.set(host.ultimateRoot, cached)
+  return cached
+}
 const settingsFile = (host: ExtensionHost) => join(host.userHome, '.ultimate/settings.json')
 
 type Raw = { [k: string]: unknown }
@@ -279,6 +296,8 @@ export type View = {
   observers: string[]
   policy?: PolicyAt
   policyCosign: { version: number; by: string; policy: Policy }[]
+  /** What each member runs, the lines about members who are behind, and this machine's own lines (0.8.2). */
+  versions?: { running: { [name: string]: Running }; behind: { person: string; line: string }[]; own: string[] }
 }
 export type ReplyView = { by: string; at: string; kind: ReplyKind; text: string }
 /** `last`: the highest reply number on the relay, refused ones too, so the next reply takes a free number. */
@@ -369,7 +388,7 @@ const headOf = (host: ExtensionHost): Head => {
 const mine = async <W extends Wire>(host: ExtensionHost, setting: Joined, keys: Keys, fields: Omit<W, 'v' | 'group' | 'by' | 'at' | 'head' | 'id' | 'sig' | 'dev' | 'pk'>, args?: unknown) => {
   if (!OBSERVER_KINDS.has(fields.kind as string) && (await observing(host, setting))) throw new Error('You observe this team: you read what is sealed for you, and you change nothing')
   const dev = !isHub(setting.me) && keys.device ? { dev: keys.device.id } : {}
-  const draft = withId<W>({ v: 1, group: setting.group, by: setting.me, at: now(), head: headOf(host), ...dev, ...fields } as unknown as Omit<W, 'id' | 'sig'>)
+  const draft = withId<W>({ v: 1, group: setting.group, by: setting.me, at: now(), head: headOf(host), ...dev, ...fields, sw: await softwareHere(host) } as unknown as Omit<W, 'id' | 'sig'>)
   const signed = dev.dev && PASSKEY_KINDS.has(draft.kind) ? await confirmed(host, setting, keys, args, draft) : draft
   return signWire<W>(signed as unknown as Omit<W, 'id' | 'sig'>, isHub(setting.me) ? (keys as Required<Keys>) : signerOf(keys))
 }
@@ -448,6 +467,60 @@ function policiesOf(all: Wire[], accepted: Set<string>, auth: DeviceAuth, refuse
     else current = { version: r.version, policy: r.policy }
   }
   return { current, at: (id: string) => at.get(id) ?? { policy: current.policy, observers: [] } }
+}
+
+/**
+ * What each member runs, from his newest verified record or status that carries `sw`; without one, the newest feature
+ * his own records show (a log head with a policy version means 0.8.0). Only he vouches for it: it drives warnings, never trust or rights. A lie can only hide his own
+ * warning or show a false one about himself.
+ */
+function runningOf(state: State, group: string, list: Members, auth: DeviceAuth): { [name: string]: Running } {
+  const out: { [name: string]: Running } = {}
+  const mine = [...state.records.values(), ...state.statuses.values()].filter((r) => r.group === group).toSorted((a, b) => a.at.localeCompare(b.at))
+  for (const m of list.members) {
+    const own = mine.filter((r) => r.by === m.name).toReversed()
+    const signed = own.find((r) => softwareOf(r) && auth.ok(r, m.sign))
+    const sw = signed && softwareOf(signed)
+    const floor = FEATURES.toReversed().find((f) => own.some((r) => (f.kinds.includes(r.kind) || (f.since === '0.8.0' && r.head?.pv !== undefined)) && auth.ok(r, m.sign)))?.since ?? '0.1.0'
+    out[m.name] = sw ? { circle: sw.circle, ultimate: sw.ultimate, lacks: sw.lacks ?? [], floor } : { lacks: [], floor }
+  }
+  return out
+}
+type Catalogue = { compat?: { levels?: { level: number; from: string }[] }; extensions?: { id: string; versions: { version: string; sdk: string }[] }[] }
+/**
+ * Whether the Market's cached catalogue has a circle version for this Ultimate, and the Ultimate version that circle's
+ * newest version needs when this one is older. Undefined when the Market has no cache here.
+ */
+async function marketNeeds(host: ExtensionHost): Promise<{ fits: boolean; newest: string; needs?: string } | undefined> {
+  const text = await readFile(join(host.home, 'marketplace/cache.json'), 'utf8').catch((error: unknown) => (isMissing(error) ? undefined : Promise.reject(error)))
+  const catalogue = text ? (JSON.parse(text) as { catalogue?: Catalogue }).catalogue : undefined
+  const versions = (catalogue?.extensions?.find((e) => e.id === 'circle')?.versions ?? []).filter((v) => /^\d+\.\d+\.\d+$/.test(v.version) && /^>=\d+$/.test(v.sdk))
+  const levels = (catalogue?.compat?.levels ?? []).filter((l) => /^v\d+\.\d+\.\d+$/.test(l.from))
+  if (!versions.length || !levels.length) return undefined
+  const ultimate = (await softwareHere(host)).ultimate
+  const level = Math.max(0, ...levels.filter((l) => /^\d+\.\d+\.\d+$/.test(ultimate) && !newer(l.from.slice(1), ultimate)).map((l) => l.level))
+  const sdk = (v: { sdk: string }) => Number(v.sdk.slice(2))
+  const newest = versions.reduce((a, b) => (newer(b.version, a.version) ? b : a))
+  const first = levels.filter((l) => l.level >= sdk(newest)).map((l) => l.from.slice(1)).reduce<string | undefined>((a, b) => (a && !newer(a, b) ? a : b), undefined)
+  return { fits: versions.some((v) => sdk(v) <= level), newest: newest.version, ...(sdk(newest) > level && first ? { needs: first } : {}) }
+}
+/**
+ * The member lines (who is behind, what he misses, what he must do) and this machine's own lines. A version above both
+ * this machine's and the Market's newest counts for nothing, so one member's lie cannot put a false warning on the others.
+ */
+async function versionsOf(host: ExtensionHost, state: State, setting: Joined, list: Members, auth: DeviceAuth) {
+  const running = runningOf(state, setting.group, list, auth)
+  const here = await softwareHere(host)
+  running[setting.me] = { circle: here.circle, ultimate: here.ultimate, lacks: here.lacks ?? [], floor: here.circle }
+  const market = await marketNeeds(host)
+  const known = market && newer(market.newest, here.circle) ? market.newest : here.circle
+  const newest = [...Object.values(running).flatMap((r) => (r.circle && !newer(r.circle, known) ? [r.circle] : [])), here.circle].reduce((a, b) => (newer(b, a) ? b : a))
+  const behind = Object.entries(running).flatMap(([person, r]) => (person === setting.me ? [] : ((line) => (line ? [{ person, line }] : []))(behindLine(person, r, newest, market?.needs))))
+  const own = [
+    ...(here.lacks ?? []).map((l) => lackLine(l, 'This')),
+    ...(market && !market.fits ? [`The Market has no circle version for Ultimate ${here.ultimate}${market.needs ? `: circle ${market.newest} needs Ultimate v${market.needs} or later` : ''}. Update Ultimate first.`] : market?.needs ? [`circle ${market.newest} in the Market needs Ultimate v${market.needs} or later; this machine runs ${here.ultimate}.`] : []),
+  ]
+  return { running, behind, own }
 }
 
 /** Everything the relay holds, checked: the member list, then each card and its answers. */
@@ -762,6 +835,7 @@ async function team(host: ExtensionHost): Promise<Team | undefined> {
     decided: decided.filter((r) => r.at >= since).toSorted(newest),
     sharing: statuses.map(({ by, at, body }) => ({ person: by, project: body.project, at, ...(body.goal ? { goal: body.goal } : {}), quiet: !body.waits?.n && !body.landed?.items.some((i) => i.at >= since) && !body.decided?.n })),
     silent: workersOf(list).filter((n) => !statuses.some((x) => x.by === n)),
+    behind: (await versionsOf(host, state, setting, list, auth)).behind,
   }
 }
 const inPreview = () => Boolean(process.env.ULTIMATE_INSTANCE_OWNER)
@@ -857,7 +931,8 @@ async function view(host: ExtensionHost): Promise<View> {
     return { ...q, ...(who ? { waitsOn: who } : {}), ...(mineOf?.branch ? { branch: mineOf.branch } : {}), ...(answer ? { agentAnswer: answer } : {}), ...(mineOf?.seen || mineOf?.delivered ? { seen: true as const } : {}) }
   }))
   const model = asks.some((q) => q.waitsOn === setting.me && q.to === setting.me) ? (await hostDefault(host)).model : undefined
-  return { ...common, stage: 'member', enabled, requests, invites, ...(sees ? { sees } : {}), incoming, outgoing, standing, devices, asks, drafts: local.drafts, ...(model ? { agentModel: `${model.provider}/${model.modelId}` } : {}), decisions: decisionsOf(state, setting, keys, decisions), ...(keyStep ? { keyStep } : {}), ...(hub ? { hub } : {}), ...(runs ? { hubOwner: { name: runs.owner, by: list?.hubs?.find((h) => h.name === runs.owner)?.by ?? runs.owner, at: runs.at, here: runs.owner === hub?.key } } : {}) }
+  const versions = await versionsOf(host, state, setting, list!, auth)
+  return { ...common, versions, stage: 'member', enabled, requests, invites, ...(sees ? { sees } : {}), incoming, outgoing, standing, devices, asks, drafts: local.drafts, ...(model ? { agentModel: `${model.provider}/${model.modelId}` } : {}), decisions: decisionsOf(state, setting, keys, decisions), ...(keyStep ? { keyStep } : {}), ...(hub ? { hub } : {}), ...(runs ? { hubOwner: { name: runs.owner, by: list?.hubs?.find((h) => h.name === runs.owner)?.by ?? runs.owner, at: runs.at, here: runs.owner === hub?.key } } : {}) }
 }
 
 /** One signed change to the team, in words: who did it, when, and the record it rests on. */
@@ -1681,10 +1756,10 @@ async function relaySession(host: ExtensionHost, setting: Setting, githubToken: 
   })
   const fresh = joinedSetting(await settingOf(host))
   if (!keys.signPrivate) throw new Error('This machine uses device keys: sign in with your recovery code instead of joining again')
-  const request = signWire<Extract<Wire, { kind: 'join' }>>({ v: 1, kind: 'join', group: fresh.group, by: fresh.me, at: now(), sign: keys.sign, box: keys.box }, { signPrivate: keys.signPrivate })
+  const request = signWire<Extract<Wire, { kind: 'join' }>>({ v: 1, kind: 'join', group: fresh.group, by: fresh.me, at: now(), sw: await softwareHere(host), sign: keys.sign, box: keys.box }, { signPrivate: keys.signPrivate })
   await post(fresh, got.token, request)
   if (got.creator && ![...stateOf(host).records.values()].some((r) => r.kind === 'members' && r.group === fresh.group)) {
-    const list = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: fresh.group, by: fresh.me, at: now(), list: { version: 1, creator: fresh.me, members: [{ name: fresh.me, sign: keys.sign, box: keys.box }] } }, { signPrivate: keys.signPrivate })
+    const list = signWire<Extract<Wire, { kind: 'members' }>>({ v: 1, kind: 'members', group: fresh.group, by: fresh.me, at: now(), sw: await softwareHere(host), list: { version: 1, creator: fresh.me, members: [{ name: fresh.me, sign: keys.sign, box: keys.box }] } }, { signPrivate: keys.signPrivate })
     await post(fresh, got.token, list)
   }
   reconnect(host, fresh, got.token)
@@ -1881,13 +1956,13 @@ export const actions = {
     if (vault && vault.rk !== recovery.rk) throw new Error('That recovery code does not open your vault: check each of the 12 words and try again')
     const boxPrivate = keys?.boxPrivate ?? openWithCode<{ boxPrivate: string }>(vault!.box, code, person.sign).boxPrivate
     const records: Wire[] = []
-    if (!vault) records.push(signWire<Extract<Wire, { kind: 'vault' }>>({ v: 1, kind: 'vault', group: setting.group, by: setting.me, at: now(), box: lockWithCode({ boxPrivate }, code, person.sign), rk: recovery.rk }, { signPrivate: keys!.signPrivate! }))
+    if (!vault) records.push(signWire<Extract<Wire, { kind: 'vault' }>>({ v: 1, kind: 'vault', group: setting.group, by: setting.me, at: now(), sw: await softwareHere(host), box: lockWithCode({ boxPrivate }, code, person.sign), rk: recovery.rk }, { signPrivate: keys!.signPrivate! }))
     const removed = keys?.device && authOf(state, setting.group).devices(setting.me, person.sign).some((d) => d.device === keys.device!.id && d.removed)
     const device = (!removed && keys?.device) || (({ sign, signPrivate }) => ({ id: randomBytes(4).toString('hex'), sign, signPrivate }))(newKeys())
     const n = 1 + Math.max(0, ...[...state.records.values()].flatMap((r) => (r.kind === 'device' && r.by === setting.me && r.device === device.id ? [r.n] : [])))
     const label = limited(a.label, 60, 'device name') ?? 'device'
     const had = keys?.device && !removed ? authOf(state, setting.group).certOf(setting.me, device.id, person.sign)?.passkeys ?? [] : []
-    records.push(signWire<Extract<Wire, { kind: 'device' }>>({ v: 1, kind: 'device', group: setting.group, by: setting.me, at: now(), device: device.id, n, sign: device.sign, passkeys: [...had.filter((x) => x.id !== p.id), p], label }, { signPrivate: recovery.signPrivate }))
+    records.push(signWire<Extract<Wire, { kind: 'device' }>>({ v: 1, kind: 'device', group: setting.group, by: setting.me, at: now(), sw: await softwareHere(host), device: device.id, n, sign: device.sign, passkeys: [...had.filter((x) => x.id !== p.id), p], label }, { signPrivate: recovery.signPrivate }))
     for (const w of records) if (!(await post(setting, token, w))) throw new Error('The relay is out of reach; try again when it is back')
     for (const w of records) state.records.set(w.id, w)
     const response = await fetch(`${setting.relay}/g/${setting.group}/devtoken`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ device: device.id }) })

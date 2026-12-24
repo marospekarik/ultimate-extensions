@@ -132,7 +132,7 @@ export type Seal = { eph: string; keys: { [name: string]: string }; parts: { iv:
  * `id` is derived from the fields, so the relay's put-if-absent and the reader both refuse a second copy.
  */
 /** `dev`: the device key that signed it, certified by the person's key in a `device` record (absent: signed by the person key, v0.4). `pk`: the person's passkey assertion over the record. */
-type Base = { v: 1; group: string; id: string; by: string; at: string; head?: Head; dev?: string; pk?: Assertion; sig: string }
+type Base = { v: 1; group: string; id: string; by: string; at: string; head?: Head; dev?: string; pk?: Assertion; sw?: Software; sig: string }
 /** A WebAuthn assertion, base64url: credential id, authenticator data, client data JSON and signature. */
 export type Assertion = { id: string; ad: string; cd: string; sig: string }
 /** A passkey a device certificate names: its credential id, SPKI public key, COSE algorithm and relying party (host name). */
@@ -262,6 +262,67 @@ export type Team = {
   decided: TeamRow[]
   sharing: { person: string; project: string; at: string; goal?: string; quiet: boolean }[]
   silent: string[]
+  /** One line per member who runs an older circle or whose Ultimate lacks a feature circle needs (0.8.2). */
+  behind?: { person: string; line: string }[]
+}
+
+/**
+ * What the writer's machine says it runs (0.8.2): circle's version, Ultimate's version, and the Ultimate features circle
+ * needs that it lacks. Only the writer vouches for it, so it drives warnings and never trust or rights.
+ */
+export type Software = { circle: string; ultimate: string; lacks?: Lack[] }
+/** `require`: no `extensions.require` support; `source`: a request without `x-ultimate-source` counts as the person. */
+export type Lack = 'require' | 'source'
+/** The first circle version that writes `sw`: a member without it runs an older one. */
+export const VERSIONED = '0.8.2'
+const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/
+/** True when version `a` is newer than `b`; both match `VERSION`. */
+export const newer = (a: string, b: string) => {
+  const [x, y] = [a.split('.').map(Number), b.split('.').map(Number)]
+  const i = x.findIndex((n, k) => n !== y[k])
+  return i >= 0 && x[i]! > y[i]!
+}
+/** The `sw` a record carries, strictly parsed. Anything malformed is unknown, as on a record from before 0.8.2. */
+export function softwareOf(w: Wire): Software | undefined {
+  const s = w.sw as { [k: string]: unknown } | undefined
+  const ultimate = typeof s?.ultimate === 'string' ? s.ultimate.replace(/^v/, '') : ''
+  if (!s || typeof s.circle !== 'string' || !VERSION.test(s.circle) || !VERSION.test(ultimate)) return undefined
+  const lacks = Array.isArray(s.lacks) ? [...new Set(s.lacks.filter((l): l is Lack => l === 'require' || l === 'source'))] : []
+  return { circle: s.circle, ultimate, ...(lacks.length ? { lacks } : {}) }
+}
+/** The features a member misses on an older circle, by the record kinds each one adds. */
+export const FEATURES = [
+  { name: 'passkeys', since: '0.5.0', kinds: ['device', 'vault', 'revoke'] },
+  { name: 'decisions', since: '0.5.0', kinds: ['decision'] },
+  { name: 'status', since: '0.6.0', kinds: ['status'] },
+  { name: 'requests', since: '0.7.0', kinds: ['request', 'reply'] },
+  { name: 'team rules', since: '0.8.0', kinds: ['policy', 'propose-policy'] },
+]
+/** What a member runs: his newest `sw`, or, without one, `floor`: the newest feature his own records show he has. */
+export type Running = { circle?: string; ultimate?: string; lacks: Lack[]; floor: string }
+const LACKS: { [l in Lack]: (who: string) => string } = {
+  require: (who) => `${who} Ultimate has no extensions.require support, so a project cannot ask for the circle version it needs.`,
+  source: (who) => `${who} Ultimate treats a request without a source header as the person: before the passkey setup, a local agent can act as the person in the circle.`,
+}
+export const lackLine = (l: Lack, who: string) => LACKS[l](who)
+const words = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : (names[0] ?? ''))
+/** One line for a member who runs an older circle than `newest`, or whose Ultimate lacks a feature: what he runs, misses and must do. `needs`: the Ultimate the newest circle needs. */
+export function behindLine(name: string, r: Running, newest: string, needs?: string): string | undefined {
+  if (r.circle && !newer(newest, r.circle) && !r.lacks.length) return undefined
+  const misses = FEATURES.filter((f) => newer(f.since, r.circle ?? r.floor)).map((f) => f.name)
+  return [
+    r.circle ? `@${name} runs circle ${r.circle} on Ultimate ${r.ultimate}.` : `@${name} runs a circle older than ${VERSIONED}${r.floor !== '0.1.0' ? ` (${r.floor} or later)` : ''}.`,
+    misses.length ? `He ${r.circle ? 'does' : 'may'} not get ${words(misses)}.` : '',
+    ...r.lacks.map((l) => lackLine(l, 'His')),
+    r.ultimate && needs && newer(needs, r.ultimate) ? `Ask him to update Ultimate to v${needs} first, then circle.` : r.lacks.length ? 'Ask him to update Ultimate to a build with these fixes first, then circle.' : 'Ask him to update circle in the Market.',
+  ].filter(Boolean).join(' ')
+}
+/** The warning on a send button when `name`'s circle is older than the record kind it sends, or undefined. */
+export function sendWarning(name: string, r: Running | undefined, kind: string, what: string): string | undefined {
+  const f = FEATURES.find((x) => x.kinds.includes(kind))
+  if (!f || !r) return undefined
+  if (r.circle) return newer(f.since, r.circle) ? `@${name} runs circle ${r.circle}: he will not see this ${what}.` : undefined
+  return newer(f.since, r.floor) ? `@${name} may run a circle older than ${f.since}: he may not see this ${what}.` : undefined
 }
 
 /** A refused person-only action that waits for the passkey: this prefix, then the JSON of `PasskeyNeed`. */
